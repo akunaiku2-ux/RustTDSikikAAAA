@@ -1,0 +1,157 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    name: build signed release apk (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # tag v1
+        with:
+          toolchain: "1.92"
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: core -> target
+          key: ${{ hashFiles('core/Cargo.lock') }}-release
+
+      - name: Install cargo-ndk (pinned)
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - uses: gradle/actions/setup-gradle@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
+        with:
+          gradle-version: "9.7.0"
+
+      - name: Build Rust core (release, arm64-v8a)
+        working-directory: core
+        run: |
+          set -euo pipefail
+          cargo ndk -t arm64-v8a --platform 26 -o ../android/app/src/main/jniLibs build --release -p tg-ffi --locked
+          ls -l ../android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Decode keystore (only if secret present; never echoed)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ci-release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/ci-release.jks" >> "$GITHUB_ENV"
+            echo "SIGNED_WITH=TEMPORARY" >> "$GITHUB_ENV"
+          else
+            echo "No release keystore secret: APK will be debug-signed and labelled NOT FOR UPDATE."
+            echo "SIGNED_WITH=DEBUG" >> "$GITHUB_ENV"
+          fi
+
+      - name: Gradle assembleRelease
+        working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ env.KEYSTORE_FILE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Verify APK (ABI / 16 KB / signature / size / secret scan)
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)
+          echo "APK: $apk"
+          size=$(stat -c %s "$apk")
+          echo "APK bytes: $size"
+          bytes=$(unzip -l "$apk" | awk '/lib\// {print $4}' | cut -d/ -f1-2 | sort -u)
+          echo "$bytes"
+          if echo "$bytes" | grep -qvE '^$|^lib/arm64-v8a$'; then echo "::error::non-arm64 ABI"; exit 1; fi
+          BT=$(ls "${ANDROID_HOME}/build-tools" | sort -V | tail -1)
+          "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 -v 4 "$apk"
+          "${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --verbose "$apk"
+          budget=$((60 * 1024 * 1024))
+          if [ "$size" -gt "$budget" ]; then echo "::error::APK exceeds budget"; exit 1; fi
+          # Secret scan: fail if any obvious credential pattern leaks into the APK.
+          if unzip -p "$apk" 'classes*.dex' 2>/dev/null | strings | grep -E "AIza[0-9A-Za-z_-]{35}|[0-9]{8,10}:AA[0-9A-Za-z_-]{33}" ; then
+            echo "::error::possible credential pattern in APK"; exit 1
+          fi
+          echo "$apk" > /tmp/apk_path
+
+      - name: Rename + checksums
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          apk=$(cat /tmp/apk_path)
+          name="telegram-cloud-drive-arm64-v8a-v${ver}"
+          if [ "${SIGNED_WITH}" = "DEBUG" ]; then name="${name}-NOT-FOR-UPDATE"; fi
+          cp "$apk" "dist/${name}.apk" 2>/dev/null || { mkdir -p dist; cp "$apk" "dist/${name}.apk"; }
+          (cd dist && sha256sum "${name}.apk" > SHA256SUMS)
+          echo "ASSET_NAME=${name}" >> "$GITHUB_ENV"
+          cat dist/SHA256SUMS
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tg-cloud-release
+          path: dist/
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ci-release.jks" || true
+
+  publish:
+    name: publish GitHub release
+    runs-on: ubuntu-24.04
+    needs: build-release
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tg-cloud-release
+          path: dist
+
+      - name: Publish release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          notes=$(cat <<'MD'
+          TG Cloud release build.
+
+          - arm64-v8a only (32-bit devices unsupported).
+          - Verify `SHA256SUMS` before installing.
+          - Independent project, not affiliated with Telegram.
+          - If the asset name contains `NOT-FOR-UPDATE`, this build is signed with a
+            temporary key and cannot update earlier installs.
+
+          See `docs/LIMITATIONS.md` and `docs/STATUS.md` for verification status.
+          MD
+          )
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "TG Cloud ${GITHUB_REF_NAME}" \
+            --notes "$notes" \
+            --verify-tag
