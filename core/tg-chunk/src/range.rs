@@ -19,7 +19,10 @@ pub struct EnvelopeSizing {
 
 impl EnvelopeSizing {
     /// Default: 1 MiB plaintext chunks, 16-byte Poly1305 tag.
-    pub const DEFAULT: Self = Self { chunk_size: 1024 * 1024, tag_len: 16 };
+    pub const DEFAULT: Self = Self {
+        chunk_size: 1024 * 1024,
+        tag_len: 16,
+    };
 
     pub fn new(chunk_size: u64, tag_len: u64) -> CoreResult<Self> {
         if chunk_size == 0 || chunk_size > 16 * 1024 * 1024 {
@@ -28,7 +31,10 @@ impl EnvelopeSizing {
         if tag_len == 0 || tag_len > 64 {
             return Err(CoreError::InvalidArgument("tag_len out of range".into()));
         }
-        Ok(Self { chunk_size, tag_len })
+        Ok(Self {
+            chunk_size,
+            tag_len,
+        })
     }
 
     /// Number of chunks for a plaintext of `plaintext_len` bytes.
@@ -50,7 +56,9 @@ impl EnvelopeSizing {
     /// envelope overhead and a caller-provided header allowance.
     pub fn plaintext_capacity(&self, part_bytes: u64, header_bytes: u64) -> CoreResult<u64> {
         if part_bytes <= header_bytes {
-            return Err(CoreError::InvalidArgument("part smaller than header".into()));
+            return Err(CoreError::InvalidArgument(
+                "part smaller than header".into(),
+            ));
         }
         let payload = part_bytes - header_bytes;
         // Worst case: every chunk costs chunk_size + tag_len.
@@ -149,7 +157,11 @@ pub fn map_range_to_parts(
         let offset_in_part = cursor % part_size;
         let part_remaining = part_size - offset_in_part;
         let take = part_remaining.min(end - cursor);
-        out.push(PartSlice { part_index, offset_in_part, len: take });
+        out.push(PartSlice {
+            part_index,
+            offset_in_part,
+            len: take,
+        });
         cursor += take;
     }
     Ok(out)
@@ -210,14 +222,29 @@ mod tests {
     #[test]
     fn part_mapping_single_and_crossing() {
         let parts = map_range_to_parts(1000, 400, 0, 100).unwrap();
-        assert_eq!(parts, vec![PartSlice { part_index: 0, offset_in_part: 0, len: 100 }]);
+        assert_eq!(
+            parts,
+            vec![PartSlice {
+                part_index: 0,
+                offset_in_part: 0,
+                len: 100
+            }]
+        );
 
         let parts = map_range_to_parts(1000, 400, 350, 100).unwrap();
         assert_eq!(
             parts,
             vec![
-                PartSlice { part_index: 0, offset_in_part: 350, len: 50 },
-                PartSlice { part_index: 1, offset_in_part: 0, len: 50 },
+                PartSlice {
+                    part_index: 0,
+                    offset_in_part: 350,
+                    len: 50
+                },
+                PartSlice {
+                    part_index: 1,
+                    offset_in_part: 0,
+                    len: 50
+                },
             ]
         );
     }
