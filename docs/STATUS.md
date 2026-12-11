@@ -1,6 +1,6 @@
 # STATUS — TG Cloud
 
-_Updated: 2026-12-11 (session 1) · Phase: **F2 CLOSED → F3 core implementation next**_
+_Updated: 2026-12-11 (session 1) · Phase: **F3 in progress (core foundation landed)**_
 
 ## ✅ GERBANG F0 — LULUS (with evidence)
 
@@ -71,12 +71,30 @@ Measured `[HASIL-CI]`:
    the 612 KiB release .so is the real figure — packaging uses the debug path
    here. To be re-measured for release builds in F8.
 
-## Next steps (F3)
+### F3 — Rust core · **IN PROGRESS** (foundation landed)
 
-1. `tg-telegram`: implement `Session` on rusqlite (encrypted blob), connection
-   wrapper around `SenderPool`/`Client`, `TgClient` impl, error mapping from
-   `InvocationError` → `ErrorKind` (unit-tested with a fake).
-2. `tg-chunk`: wire per-part SHA-256 + chunk ledger.
-3. `tg-transfer`: job state machine (Waiting/Running/Cooldown/NetworkWaiting/
-   Failed) with `Clock` injection, resumable checkpoints.
-4. Keep every step small: each increment must land with a green CI run.
+Run `48898782171` · commit `5f9f0f9` · **success** · **40 tests green**
+(`tg-chunk` 15, `tg-telegram` 11, `tg-transfer` 11, others 3+2+2+1+1+1+1).
+
+Landed and verified `[HASIL-CI]`:
+1. **Transfer state machine** (`tg-transfer`): explicit `JobState`
+   (Waiting/Running/Paused/Cooldown/NetworkWaiting/VaultLocked/Failed/Done),
+   `Clock` injection, `Progress` validation, and **verified resume**
+   (`decide_resume`: fingerprint + prefix hash + expiry + racy-source guard).
+2. **Range → chunk/part mapping** (`tg-chunk::range`): chunk-aligned ciphertext
+   mapping that makes **seek in encrypted streams** possible, plus envelope
+   maths (`plaintext_capacity`) so a 1.9 GB part still fits after encryption.
+   Property-tested: ranges tile exactly; cipher ranges always cover the request.
+3. **Sealed session store** (`tg-telegram::session_store`): per-account
+   SQLite persistence of an opaque (already encrypted) session blob, `Debug`
+   provably never prints bytes, atomic overwrite, isolated accounts.
+
+Still to do in F3: `TgClient` impl over grammers (`SenderPool`/`Client`), our
+`grammers_session::Session` impl, upload/download engine wiring, oplog/index.
+
+## Next steps
+
+1. F3 continued: grammers `Session` impl + `TgClient` (fake-tested first, then
+   the real client behind a feature flag).
+2. `tg-index`: snapshot + oplog with HLC (pure logic, CI-testable).
+3. Then F4: UniFFI surface + Kotlin `ViewModel` + first screens.
