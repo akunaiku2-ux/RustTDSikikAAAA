@@ -9,6 +9,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod session_store;
+
+pub use session_store::{SealedSession, SessionLookup, SessionStore};
+
 use serde::{Deserialize, Serialize};
 use tg_core_types::{ChannelId, MessageId};
 
