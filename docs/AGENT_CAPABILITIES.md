@@ -11,9 +11,12 @@ Real probes executed against `akunaiku2-ux/RustTDSikikAAAA` with `gh`/`git`
 | Open / merge PR | YES (admin perms on repo) | token permissions include `pull`, `admin` |
 | Create issues / labels / milestones | YES (per GitHub API; note token limits below) | — |
 | Trigger workflow (`workflow_dispatch`) | YES | requires workflow on default branch first |
-| Read runs / jobs / logs / artifacts | YES | `gh run view --log`, `gh api .../artifacts` |
+| Read runs / jobs / step results | YES | `gh run view --json jobs`, `gh api .../jobs` |
+| Read raw job logs / download artifacts | **NO** (network) | log+artifact URLs point to `*.blob.core.windows.net`; sandbox gets `EOF` |
+| Read CI **annotations** | YES | `gh api repos/.../check-runs/<id>/annotations` |
+| Read `ci-feedback` branch reports | YES | `git show origin/ci-feedback:reports/<run_id>.md` |
 | Create releases + upload assets | YES | `contents: write` available to workflows |
-| Edit `.github/workflows` | **UNVERIFIED** | token scope for `workflows` not readable via API (403), first push will decide; fallback: user grants/repo setting (see REPO_SETUP.md) |
+| Edit `.github/workflows` | **YES** (proven) | `git push` of `.github/workflows/ci.yml` succeeded; runs executed |
 | Read other public repos | YES | all 5 reference repos read via `gh api` at pinned SHAs |
 | Search code/repos | YES | GitHub search API |
 | Read/verify Actions permissions, secrets list, branch protection | **NO** (403 "Resource not accessible by integration") | token lacks admin:org / secrets scope; not evidence of absence |
@@ -34,3 +37,17 @@ Real probes executed against `akunaiku2-ux/RustTDSikikAAAA` with `gh`/`git`
    only if log reading ever fails).
 4. **Logs are readable.** `gh run view --log-failed` works, so the
    `ci-feedback` branch is currently unnecessary; kept as documented fallback.
+
+## Confirmed constraint: raw log egress blocked
+
+Proven on 2026-12-11: `gh run view --log` and artifact downloads fail with
+`EOF` because GitHub redirects to Azure Blob storage outside the sandbox
+allowlist. This is **not** a permissions problem.
+
+**Shipped workaround (proven, run 48893521958):**
+- every job tees output to `ci-logs/*.log` and uploads it as an artifact;
+- the `report` job merges those into `ci-report.md`, redacts token-like strings,
+  writes `$GITHUB_STEP_SUMMARY`, and pushes `reports/<run_id>.md` to the
+  `ci-feedback` branch (keeps the last 30);
+- failing jobs emit `::error title=<job>/<file>::…` annotations containing the
+  matched error lines, readable through the API.
