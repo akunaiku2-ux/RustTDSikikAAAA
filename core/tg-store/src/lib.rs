@@ -153,8 +153,8 @@ pub fn open(path: &str) -> CoreResult<Connection> {
 
 /// Open an in-memory database (tests).
 pub fn open_in_memory() -> CoreResult<Connection> {
-    let conn = Connection::open_in_memory()
-        .map_err(|e| CoreError::InvalidArgument(e.to_string()))?;
+    let conn =
+        Connection::open_in_memory().map_err(|e| CoreError::InvalidArgument(e.to_string()))?;
     migrate(&conn)?;
     Ok(conn)
 }

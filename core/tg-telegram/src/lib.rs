@@ -37,7 +37,11 @@ pub struct TgError {
 
 impl TgError {
     pub fn transient(msg: impl Into<String>) -> Self {
-        Self { kind: ErrorKind::Transient, message: msg.into(), retry_after_secs: None }
+        Self {
+            kind: ErrorKind::Transient,
+            message: msg.into(),
+            retry_after_secs: None,
+        }
     }
     pub fn rate_limit(msg: impl Into<String>, after_secs: u64) -> Self {
         Self {
@@ -47,10 +51,18 @@ impl TgError {
         }
     }
     pub fn permanent(msg: impl Into<String>) -> Self {
-        Self { kind: ErrorKind::Permanent, message: msg.into(), retry_after_secs: None }
+        Self {
+            kind: ErrorKind::Permanent,
+            message: msg.into(),
+            retry_after_secs: None,
+        }
     }
     pub fn auth(msg: impl Into<String>) -> Self {
-        Self { kind: ErrorKind::Auth, message: msg.into(), retry_after_secs: None }
+        Self {
+            kind: ErrorKind::Auth,
+            message: msg.into(),
+            retry_after_secs: None,
+        }
     }
 }
 
@@ -74,7 +86,8 @@ pub fn classify_error(raw: &str) -> (ErrorKind, Option<u64>) {
     if upper.contains("CHAT_WRITE_FORBIDDEN") || upper.contains("FILE_PART") {
         return (ErrorKind::Permanent, None);
     }
-    if upper.contains("RPC_CALL_FAIL") || upper.contains("TIMEOUT") || upper.contains("CONNECTION") {
+    if upper.contains("RPC_CALL_FAIL") || upper.contains("TIMEOUT") || upper.contains("CONNECTION")
+    {
         return (ErrorKind::Transient, None);
     }
     (ErrorKind::Transient, None)
@@ -135,7 +148,10 @@ impl FakeTgClient {
     }
 
     fn next_scripted(&self) -> Option<TgError> {
-        let mut g = self.scripted_errors.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .scripted_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if g.is_empty() {
             None
         } else {
@@ -200,16 +216,27 @@ mod tests {
     #[test]
     fn fake_client_injects_then_succeeds() {
         let fake = FakeTgClient::with_errors(vec![TgError::rate_limit("FLOOD_WAIT_30", 30)]);
-        let part = PartUpload { channel: ChannelId(1), name: "p".into(), size: 10 };
+        let part = PartUpload {
+            channel: ChannelId(1),
+            name: "p".into(),
+            size: 10,
+        };
         assert!(fake.upload_part(&part, vec![0; 10]).is_err());
-        let ok = fake.upload_part(&part, vec![0; 10]).expect("second upload succeeds");
+        let ok = fake
+            .upload_part(&part, vec![0; 10])
+            .expect("second upload succeeds");
         assert_eq!(ok.size, 10);
     }
 
     #[test]
     fn fake_download_clamps_to_size() {
         let fake = FakeTgClient::default();
-        let doc = DocumentRef { channel: ChannelId(1), message: MessageId(1), size: 5, file_id: None };
+        let doc = DocumentRef {
+            channel: ChannelId(1),
+            message: MessageId(1),
+            size: 5,
+            file_id: None,
+        };
         assert_eq!(fake.download_range(&doc, 2, 100).unwrap().len(), 3);
     }
 }

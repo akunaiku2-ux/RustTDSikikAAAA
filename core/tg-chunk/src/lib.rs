@@ -67,7 +67,10 @@ impl FileManifest {
     /// Validate internal consistency. Returns `Integrity` error on mismatch.
     pub fn validate(&self) -> CoreResult<()> {
         if self.v != 1 {
-            return Err(CoreError::Integrity(format!("unsupported manifest v{}", self.v)));
+            return Err(CoreError::Integrity(format!(
+                "unsupported manifest v{}",
+                self.v
+            )));
         }
         if self.parts.is_empty() && self.size > 0 {
             return Err(CoreError::Integrity("manifest has no parts".into()));
@@ -111,7 +114,9 @@ impl FileManifest {
 /// Returns a list of (index, offset, length). Empty file → one empty part.
 pub fn plan_parts(file_size: u64, part_size_bytes: u64) -> CoreResult<Vec<(u32, u64, u64)>> {
     if part_size_bytes == 0 || part_size_bytes > 2_000_000_000 {
-        return Err(CoreError::InvalidArgument("part_size_bytes out of range".into()));
+        return Err(CoreError::InvalidArgument(
+            "part_size_bytes out of range".into(),
+        ));
     }
     if file_size == 0 {
         return Ok(vec![(0, 0, 0)]);

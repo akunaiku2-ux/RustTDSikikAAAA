@@ -43,7 +43,9 @@ pub struct VirtualClock(std::sync::Arc<std::sync::atomic::AtomicU64>);
 
 impl VirtualClock {
     pub fn new(start_ms: u64) -> Self {
-        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(start_ms)))
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+            start_ms,
+        )))
     }
     pub fn advance_ms(&self, delta: u64) {
         self.0
@@ -199,7 +201,11 @@ impl<C: Clock> BotPool<C> {
             ba.active_parts
                 .cmp(&bb.active_parts)
                 .then(ba.fail_count.cmp(&bb.fail_count))
-                .then(ba.ewma_latency_ms.partial_cmp(&bb.ewma_latency_ms).unwrap_or(std::cmp::Ordering::Equal))
+                .then(
+                    ba.ewma_latency_ms
+                        .partial_cmp(&bb.ewma_latency_ms)
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
         });
         let best_load = self.bots[&candidates[0]].active_parts;
         let tied: Vec<u64> = candidates
@@ -237,7 +243,12 @@ impl<C: Clock> BotPool<C> {
     /// Record a FLOOD_WAIT_X: bot cools for exactly X (+ up to 10% jitter
     /// applied by caller via `jitter_fraction`), global rate drops sharply.
     /// Returns the cooldown duration applied.
-    pub fn on_flood_wait(&mut self, bot_id: u64, wait_secs: u64, jitter_fraction: f64) -> Option<Duration> {
+    pub fn on_flood_wait(
+        &mut self,
+        bot_id: u64,
+        wait_secs: u64,
+        jitter_fraction: f64,
+    ) -> Option<Duration> {
         let now = self.clock.now_ms();
         let jitter = (wait_secs as f64 * jitter_fraction.clamp(0.0, 0.1)) as u64;
         let total_secs = wait_secs + jitter;
