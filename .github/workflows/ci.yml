@@ -74,7 +74,19 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
-          cargo fmt --all -- --check 2>&1 | tee "${CI_LOG_DIR}/fmt.log"
+          # Strict on main (nothing auto-commits there). On agent branches the
+          # `bootstrap-locks + format` job commits the fix, so a formatting
+          # diff must not cost a whole CI cycle: warn + annotate instead.
+          if cargo fmt --all -- --check > "${CI_LOG_DIR}/fmt.log" 2>&1; then
+            echo "formatting clean"
+          else
+            cat "${CI_LOG_DIR}/fmt.log"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "::error title=rust-check/fmt on main::Formatting drift on main is a hard failure"
+              exit 1
+            fi
+            echo "::warning title=rust-check/fmt::Formatting drift — auto-fix committed by bootstrap-locks in this run"
+          fi
 
       - name: Ensure lockfile matches manifests
         working-directory: core
