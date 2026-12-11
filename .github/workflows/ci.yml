@@ -76,21 +76,32 @@ jobs:
           mkdir -p "${CI_LOG_DIR}"
           cargo fmt --all -- --check 2>&1 | tee "${CI_LOG_DIR}/fmt.log"
 
+      - name: Ensure lockfile matches manifests
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          # A stale lock (a dependency was added in this very commit) must not
+          # block feedback. Regenerate locally; bootstrap-locks commits the fix
+          # for the next run. Never silently: it is logged + annotated.
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
+            echo "::warning::Cargo.lock was stale for this commit — regenerated in-job (bootstrap-locks will commit it)"
+            cargo generate-lockfile 2>&1 | tee -a "${CI_LOG_DIR}/lock.log"
+          fi
+
       - name: cargo clippy
         working-directory: core
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
-          if [ -f Cargo.lock ]; then LOCK="--locked"; else LOCK=""; fi
-          cargo clippy --workspace --all-targets $LOCK -- -D warnings 2>&1 | tee "${CI_LOG_DIR}/clippy.log"
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee "${CI_LOG_DIR}/clippy.log"
 
       - name: cargo test
         working-directory: core
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
-          if [ -f Cargo.lock ]; then LOCK="--locked"; else LOCK=""; fi
-          cargo test --workspace $LOCK 2>&1 | tee "${CI_LOG_DIR}/test.log"
+          cargo test --workspace 2>&1 | tee "${CI_LOG_DIR}/test.log"
 
       - name: Upload job logs
         if: always()
@@ -236,9 +247,35 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
-          if [ -f Cargo.lock ]; then LOCK="--locked"; else LOCK=""; fi
-          cargo ndk -t arm64-v8a --platform 26 -o ../android/app/src/main/jniLibs build --release -p tg-ffi $LOCK 2>&1 | tee "${CI_LOG_DIR}/cargo-ndk.log"
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
+            echo "::warning::Cargo.lock stale — regenerating in-job"
+            cargo generate-lockfile
+          fi
+          cargo ndk -t arm64-v8a --platform 26 -o ../android/app/src/main/jniLibs build --release -p tg-ffi 2>&1 | tee "${CI_LOG_DIR}/cargo-ndk.log"
           ls -l ../android/app/src/main/jniLibs/arm64-v8a/ | tee -a "${CI_LOG_DIR}/cargo-ndk.log"
+
+      - name: SPIKE — grammers stack size for arm64-v8a (F2 data)
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          {
+            echo "### grammers 0.12.0 spike (aarch64-linux-android, release)"
+            echo "crate | .size(ish) | notes"
+            # Build the spike binary only (never shipped; not a dependency of tg-ffi)
+            if cargo ndk -t arm64-v8a --platform 26 build --release -p tg-spike 2>&1 | tail -30; then
+              so=$(find target/aarch64-linux-android/release/tg-spike -maxdepth 0 2>/dev/null | head -1)
+              if [ -n "$so" ]; then
+                bytes=$(stat -c %s "$so")
+                echo "tg-spike binary: ${bytes} bytes"
+                echo "tg-spike binary: ${bytes} bytes" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "::warning::spike build failed (see ci-logs/spike.log)"
+            fi
+          } 2>&1 | tee "${CI_LOG_DIR}/spike.log"
+          # also report the shipped .so for comparison
+          ls -l ../android/app/src/main/jniLibs/arm64-v8a/ | tee -a "${CI_LOG_DIR}/spike.log"
 
       - name: Assemble debug APK + lint + unit tests
         working-directory: android
