@@ -39,7 +39,8 @@ pub enum DbSessionError {
     Persistence(String),
 }
 
-type SnapshotWriter = dyn Fn(&SessionSnapshot) -> Result<(), String> + Send + Sync;
+/// Persistence callback: receives the full snapshot, returns a displayable error.
+pub type SnapshotWriter = dyn Fn(&SessionSnapshot) -> Result<(), String> + Send + Sync;
 
 /// In-memory mirror + write-back of the whole [`SessionSnapshot`].
 pub struct DbSession {
@@ -328,7 +329,7 @@ mod tests {
         // Inside the window: nothing hits disk yet, but state is kept.
         assert_eq!(writes.load(Ordering::SeqCst), 1);
         assert!(s.has_pending_writes());
-        assert!(s.peer(PeerId::chat_unchecked(1)).unwrap().is_some());
+        assert!(block_on(s.peer(PeerId::chat_unchecked(1))).unwrap().is_some());
 
         s.flush().unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 2);
@@ -390,7 +391,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 1, "one write for the batch");
-        let info = s.peer(PeerId::channel_unchecked(10)).unwrap().unwrap();
+        let info = block_on(s.peer(PeerId::channel_unchecked(10))).unwrap().unwrap();
         assert_eq!(
             info.auth(),
             Some(grammers_session::types::PeerAuth::from_hash(7))

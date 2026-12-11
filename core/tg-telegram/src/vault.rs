@@ -193,7 +193,11 @@ mod tests {
         let v = vault("acct-1");
         v.store(&populated(), 5).unwrap();
         let raw = v
-            .with_conn(|conn| Ok(SessionStore::new(conn)?.get("acct-1")?.unwrap()))
+            .with_conn(|conn| {
+                SessionStore::new(conn)?
+                    .get("acct-1")?
+                    .ok_or_else(|| CoreError::NotFound("stored blob".into()))
+            })
             .unwrap();
         assert_eq!(&raw[..4], b"TGSS", "frame magic expected");
         for marker in [&b"home_dc"[..], &b"1\"", &b"kind"[..]] {
@@ -218,10 +222,17 @@ mod tests {
         );
         // Steal the bytes into b's row and try again: AAD still refuses.
         let raw = a
-            .with_conn(|c| Ok(SessionStore::new(c)?.get("acct-a")?.unwrap()))
+            .with_conn(|c| {
+                SessionStore::new(c)?
+                    .get("acct-a")?
+                    .ok_or_else(|| CoreError::NotFound("stored blob".into()))
+            })
             .unwrap();
-        b.with_conn(|c| SessionStore::new(c)?.put("acct-b", &SealedSession::new(raw.clone()), 2))
-            .unwrap();
+        b.with_conn(|c| {
+            SessionStore::new(c)?.put("acct-b", &SealedSession::new(raw.clone()), 2)?;
+            Ok(())
+        })
+        .unwrap();
         let err = b.load().unwrap_err();
         assert!(err.to_string().contains("authentication"), "{err}");
     }
