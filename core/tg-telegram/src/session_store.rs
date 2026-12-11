@@ -83,12 +83,7 @@ impl<'c> SessionStore<'c> {
     }
 
     /// Store (or replace) the sealed session for an account.
-    pub fn put(
-        &self,
-        account_id: &str,
-        sealed: &SealedSession,
-        now_ms: u64,
-    ) -> CoreResult<()> {
+    pub fn put(&self, account_id: &str, sealed: &SealedSession, now_ms: u64) -> CoreResult<()> {
         if account_id.trim().is_empty() {
             return Err(CoreError::InvalidArgument("empty account id".into()));
         }
@@ -146,7 +141,10 @@ impl<'c> SessionStore<'c> {
     pub fn delete(&self, account_id: &str) -> CoreResult<bool> {
         let n = self
             .conn
-            .execute("DELETE FROM tg_sessions WHERE account_id = ?1", params![account_id])
+            .execute(
+                "DELETE FROM tg_sessions WHERE account_id = ?1",
+                params![account_id],
+            )
             .map_err(map_err)?;
         Ok(n > 0)
     }
@@ -179,7 +177,8 @@ mod tests {
     fn round_trip() {
         let conn = store();
         let s = SessionStore::new(&conn).unwrap();
-        s.put("acct-1", &SealedSession::new(vec![1, 2, 3, 4]), 100).unwrap();
+        s.put("acct-1", &SealedSession::new(vec![1, 2, 3, 4]), 100)
+            .unwrap();
         assert_eq!(s.get("acct-1").unwrap(), Some(vec![1, 2, 3, 4]));
     }
 
@@ -202,7 +201,10 @@ mod tests {
         assert_eq!(s.get("a").unwrap(), Some(vec![9, 9]));
         assert_eq!(s.count().unwrap(), 1);
         match s.lookup("a").unwrap() {
-            SessionLookup::Found { sealed_len, updated_ms } => {
+            SessionLookup::Found {
+                sealed_len,
+                updated_ms,
+            } => {
                 assert_eq!(sealed_len, 2);
                 assert_eq!(updated_ms, 20);
             }
