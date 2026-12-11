@@ -156,8 +156,9 @@ mod tests {
     #[test]
     fn round_trip() {
         let key = SealKey::generate();
-        let frame = seal_frame(&key, b"aad", b"hello session").unwrap();
-        assert_eq!(frame.len(), frame_len(12));
+        let plaintext = b"hello session";
+        let frame = seal_frame(&key, b"aad", plaintext).unwrap();
+        assert_eq!(frame.len(), frame_len(plaintext.len()));
         assert_eq!(&frame[..4], b"TGSS");
         let opened = open_frame(&key, b"aad", &frame).unwrap();
         assert_eq!(&opened[..], b"hello session");
