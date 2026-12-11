@@ -329,7 +329,9 @@ mod tests {
         // Inside the window: nothing hits disk yet, but state is kept.
         assert_eq!(writes.load(Ordering::SeqCst), 1);
         assert!(s.has_pending_writes());
-        assert!(block_on(s.peer(PeerId::chat_unchecked(1))).unwrap().is_some());
+        assert!(block_on(s.peer(PeerId::chat_unchecked(1)))
+            .unwrap()
+            .is_some());
 
         s.flush().unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 2);
@@ -391,7 +393,9 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 1, "one write for the batch");
-        let info = block_on(s.peer(PeerId::channel_unchecked(10))).unwrap().unwrap();
+        let info = block_on(s.peer(PeerId::channel_unchecked(10)))
+            .unwrap()
+            .unwrap();
         assert_eq!(
             info.auth(),
             Some(grammers_session::types::PeerAuth::from_hash(7))
