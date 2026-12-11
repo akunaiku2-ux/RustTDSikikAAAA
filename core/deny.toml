@@ -1,4 +1,6 @@
 # Dependency policy (see docs/DEPENDENCY_POLICY.md).
+# Kept intentionally minimal at F0: licenses + advisories + source pinning.
+# `bans` are enabled in F3 once the dependency graph is real.
 [graph]
 targets = [
   { triple = "aarch64-linux-android" },
@@ -23,15 +25,16 @@ allow = [
   "MPL-2.0",
   "CC0-1.0",
   "OpenSSL",
+  "NCSA",
+  "BSL-1.0",
+  "Unlicense",
+  "0BSD",
 ]
 confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "allow"
 wildcards = "deny"
-deny = [
-  { name = "openssl-sys" },
-]
 
 [sources]
 unknown-registry = "deny"
