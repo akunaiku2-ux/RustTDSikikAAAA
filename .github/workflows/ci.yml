@@ -393,18 +393,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/push.log"
+          exec > >(tee "$LOG") 2>&1
+          annotate() {
+            code=$?
+            if [ "$code" -ne 0 ]; then
+              msg=$(tail -40 "$LOG" | tr '%' '#' | tr '\n' '~' | tail -c 60000)
+              echo "::error title=ci-feedback push failed::$msg"
+            fi
+          }
+          trap annotate EXIT
+          set -e
+          REPORT="$GITHUB_WORKSPACE/ci-report.md"
+          test -f "$REPORT"
           work="$RUNNER_TEMP/feedback"
-          git clone --depth 1 --branch ci-feedback "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$work" 2>/dev/null \
-            || { git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$work"; cd "$work"; git checkout --orphan ci-feedback; git rm -rf . >/dev/null 2>&1 || true; }
-          mkdir -p "$work/reports"
-          cp ci-report.md "$work/reports/${{ github.run_id }}.md"
-          ls -1t "$work/reports"/*.md | tail -n +31 | xargs -r rm -f
-          cd "$work"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then echo "no change"; else
-            git commit -m "ci: report for run ${{ github.run_id }} (${{ github.sha }})"
-            git push origin ci-feedback
+          rm -rf "$work"; mkdir -p "$work"; cd "$work"
+          git init -q
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth 1 origin ci-feedback 2>/dev/null; then
+            git reset -q --hard FETCH_HEAD
+            echo "updated existing ci-feedback branch"
+          else
+            echo "creating ci-feedback branch"
           fi
+          mkdir -p reports
+          cp "$REPORT" "reports/${GITHUB_RUN_ID}.md"
+          ls -1t reports/*.md 2>/dev/null | tail -n +31 | xargs -r rm -f || true
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "ci: report for run ${GITHUB_RUN_ID} (${GITHUB_SHA})" || true
+          git push -q origin HEAD:refs/heads/ci-feedback
+          echo "pushed reports/${GITHUB_RUN_ID}.md"
