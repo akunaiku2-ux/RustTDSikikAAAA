@@ -254,7 +254,11 @@ mod tests {
 
     #[test]
     fn auth_failures_are_not_retryable() {
-        for name in ["AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "SESSION_PASSWORD_NEEDED"] {
+        for name in [
+            "AUTH_KEY_UNREGISTERED",
+            "SESSION_REVOKED",
+            "SESSION_PASSWORD_NEEDED",
+        ] {
             let c = classify_rpc(&RpcFailure::new(401, name, None));
             assert_eq!(c.kind, ErrorKind::Auth, "{name}");
             assert!(!is_retryable(c.kind));

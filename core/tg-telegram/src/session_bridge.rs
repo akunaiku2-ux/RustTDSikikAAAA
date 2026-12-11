@@ -59,7 +59,12 @@ impl std::fmt::Debug for DbSession {
         f.debug_struct("DbSession")
             .field(
                 "peers",
-                &self.snapshot.lock().ok().map(|s| s.peers.len()).unwrap_or(0),
+                &self
+                    .snapshot
+                    .lock()
+                    .ok()
+                    .map(|s| s.peers.len())
+                    .unwrap_or(0),
             )
             .field(
                 "dirty",
@@ -94,9 +99,7 @@ impl DbSession {
     }
 
     fn snapshot(&self) -> Result<MutexGuard<'_, SessionSnapshot>, DbSessionError> {
-        self.snapshot
-            .lock()
-            .map_err(|_| DbSessionError::Poisoned)
+        self.snapshot.lock().map_err(|_| DbSessionError::Poisoned)
     }
 
     fn persist_now(&self) -> Result<(), DbSessionError> {

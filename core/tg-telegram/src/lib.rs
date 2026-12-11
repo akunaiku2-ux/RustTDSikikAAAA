@@ -20,7 +20,9 @@ pub mod session_store;
 pub mod snapshot;
 pub mod vault;
 
-pub use invocation::{classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure};
+pub use invocation::{
+    classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure,
+};
 pub use seal::{open_frame, seal_frame, session_aad, SealKey};
 pub use session_bridge::DbSession;
 pub use session_store::{SealedSession, SessionLookup, SessionStore};

@@ -133,9 +133,7 @@ impl SessionVault {
 mod tests {
     use super::*;
     use crate::session_bridge::{DbSession, SnapshotWriter};
-    use grammers_session::types::{
-        ChannelKind, PeerAuth, PeerId, PeerInfo, UpdateState,
-    };
+    use grammers_session::types::{ChannelKind, PeerAuth, PeerId, PeerInfo, UpdateState};
     use grammers_session::Session;
 
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -150,9 +148,7 @@ mod tests {
 
     fn vault(account: &str) -> SessionVault {
         SessionVault::new(
-            Arc::new(Mutex::new(
-                Connection::open_in_memory().expect("memory db"),
-            )),
+            Arc::new(Mutex::new(Connection::open_in_memory().expect("memory db"))),
             SealKey::from_bytes([7u8; 32]),
             account,
         )
@@ -216,15 +212,16 @@ mod tests {
         a.store(&populated(), 1).unwrap();
         // Same key, same database, different account id: AAD must reject it.
         let b = SessionVault::new(Arc::clone(&conn), SealKey::from_bytes([7u8; 32]), "acct-b");
-        assert!(b.load().unwrap().is_none(), "different account id must miss");
+        assert!(
+            b.load().unwrap().is_none(),
+            "different account id must miss"
+        );
         // Steal the bytes into b's row and try again: AAD still refuses.
         let raw = a
             .with_conn(|c| Ok(SessionStore::new(c)?.get("acct-a")?.unwrap()))
             .unwrap();
-        b.with_conn(|c| {
-            SessionStore::new(c)?.put("acct-b", &SealedSession::new(raw.clone()), 2)
-        })
-        .unwrap();
+        b.with_conn(|c| SessionStore::new(c)?.put("acct-b", &SealedSession::new(raw.clone()), 2))
+            .unwrap();
         let err = b.load().unwrap_err();
         assert!(err.to_string().contains("authentication"), "{err}");
     }

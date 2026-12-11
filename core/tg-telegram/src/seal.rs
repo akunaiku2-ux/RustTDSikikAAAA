@@ -111,7 +111,11 @@ pub fn seal_frame(key: &SealKey, aad: &[u8], plaintext: &[u8]) -> CoreResult<Vec
 }
 
 /// Open a frame produced by [`seal_frame`]. Returns zeroizing plaintext.
-pub fn open_frame(key: &SealKey, aad: &[u8], frame: &[u8]) -> CoreResult<zeroize::Zeroizing<Vec<u8>>> {
+pub fn open_frame(
+    key: &SealKey,
+    aad: &[u8],
+    frame: &[u8],
+) -> CoreResult<zeroize::Zeroizing<Vec<u8>>> {
     if frame.len() < HEADER_LEN + TAG_LEN {
         return Err(CoreError::InvalidArgument(
             "sealed frame is too short".into(),

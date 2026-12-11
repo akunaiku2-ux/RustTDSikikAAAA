@@ -129,10 +129,9 @@ impl SessionSnapshot {
                 {
                     existing.pts = *pts;
                 } else {
-                    self.updates_state.channels.push(ChannelState {
-                        id: *id,
-                        pts: *pts,
-                    });
+                    self.updates_state
+                        .channels
+                        .push(ChannelState { id: *id, pts: *pts });
                 }
             }
         }
