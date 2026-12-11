@@ -200,7 +200,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(&raw[..4], b"TGSS", "frame magic expected");
-        for marker in [&b"home_dc"[..], &b"1\"", &b"kind"[..]] {
+        for marker in [&b"home_dc"[..], &b"\"v\":"[..], &b"kind"[..]] {
             assert!(
                 !raw.windows(marker.len()).any(|w| w == marker),
                 "plaintext marker {:?} leaked into the stored blob",
