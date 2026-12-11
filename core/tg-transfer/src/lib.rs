@@ -103,7 +103,9 @@ impl fmt::Display for JobState {
             JobState::Cooldown { until_ms, reason } => {
                 write!(f, "cooldown until {until_ms} ({reason})")
             }
-            JobState::NetworkWaiting { since_ms } => write!(f, "waiting for network since {since_ms}"),
+            JobState::NetworkWaiting { since_ms } => {
+                write!(f, "waiting for network since {since_ms}")
+            }
             JobState::Failed { reason, attempts } => write!(f, "failed after {attempts}: {reason}"),
             other => f.write_str(other.key()),
         }
@@ -179,7 +181,9 @@ pub fn decide_resume(
     }
     match observed_prefix_sha256 {
         Some(observed) if observed.eq_ignore_ascii_case(&cp.prefix_sha256) => {
-            ResumeDecision::Continue { from_part: cp.completed_parts }
+            ResumeDecision::Continue {
+                from_part: cp.completed_parts,
+            }
         }
         Some(_) => ResumeDecision::Restart("prefix hash mismatch".into()),
         None => ResumeDecision::Restart("prefix unavailable for verification".into()),
@@ -231,7 +235,10 @@ mod tests {
 
     fn cp(completed: u32, total: u32) -> Checkpoint {
         Checkpoint {
-            fingerprint: SourceFingerprint { size: 10, mtime_ms: Some(1_000) },
+            fingerprint: SourceFingerprint {
+                size: 10,
+                mtime_ms: Some(1_000),
+            },
             completed_parts: completed,
             total_parts: total,
             prefix_sha256: "abc".into(),
@@ -241,20 +248,33 @@ mod tests {
     }
 
     fn same_fingerprint() -> SourceFingerprint {
-        SourceFingerprint { size: 10, mtime_ms: Some(1_000) }
+        SourceFingerprint {
+            size: 10,
+            mtime_ms: Some(1_000),
+        }
     }
 
     #[test]
     fn resumes_when_everything_matches() {
         let c = cp(3, 5);
-        let d = decide_resume(Some(&c), &same_fingerprint(), Some("ABC"), 2 * HOUR, 12 * HOUR, 2_000);
+        let d = decide_resume(
+            Some(&c),
+            &same_fingerprint(),
+            Some("ABC"),
+            2 * HOUR,
+            12 * HOUR,
+            2_000,
+        );
         assert_eq!(d, ResumeDecision::Continue { from_part: 3 });
     }
 
     #[test]
     fn restarts_when_source_changed() {
         let c = cp(3, 5);
-        let changed = SourceFingerprint { size: 11, mtime_ms: Some(1_000) };
+        let changed = SourceFingerprint {
+            size: 11,
+            mtime_ms: Some(1_000),
+        };
         assert!(matches!(
             decide_resume(Some(&c), &changed, Some("abc"), 2 * HOUR, 12 * HOUR, 2_000),
             ResumeDecision::Restart(_)
@@ -265,7 +285,14 @@ mod tests {
     fn restarts_on_prefix_mismatch() {
         let c = cp(3, 5);
         assert!(matches!(
-            decide_resume(Some(&c), &same_fingerprint(), Some("different"), 2 * HOUR, 12 * HOUR, 2_000),
+            decide_resume(
+                Some(&c),
+                &same_fingerprint(),
+                Some("different"),
+                2 * HOUR,
+                12 * HOUR,
+                2_000
+            ),
             ResumeDecision::Restart(_)
         ));
     }
@@ -274,7 +301,14 @@ mod tests {
     fn restarts_when_prefix_cannot_be_verified() {
         let c = cp(3, 5);
         assert!(matches!(
-            decide_resume(Some(&c), &same_fingerprint(), None, 2 * HOUR, 12 * HOUR, 2_000),
+            decide_resume(
+                Some(&c),
+                &same_fingerprint(),
+                None,
+                2 * HOUR,
+                12 * HOUR,
+                2_000
+            ),
             ResumeDecision::Restart(_)
         ));
     }
@@ -283,7 +317,14 @@ mod tests {
     fn restarts_when_checkpoint_expired() {
         let c = cp(3, 5);
         assert!(matches!(
-            decide_resume(Some(&c), &same_fingerprint(), Some("abc"), 20 * HOUR, 12 * HOUR, 2_000),
+            decide_resume(
+                Some(&c),
+                &same_fingerprint(),
+                Some("abc"),
+                20 * HOUR,
+                12 * HOUR,
+                2_000
+            ),
             ResumeDecision::Restart(_)
         ));
     }
@@ -293,7 +334,10 @@ mod tests {
         // started 5_000 ms, mtime 4_000 ms, window 2_000 ms => racy
         let mut c = cp(3, 5);
         c.fingerprint.mtime_ms = Some(4_000);
-        let current = SourceFingerprint { size: 10, mtime_ms: Some(4_000) };
+        let current = SourceFingerprint {
+            size: 10,
+            mtime_ms: Some(4_000),
+        };
         assert!(matches!(
             decide_resume(Some(&c), &current, Some("abc"), 2 * HOUR, 12 * HOUR, 2_000),
             ResumeDecision::Restart(_)
@@ -302,7 +346,10 @@ mod tests {
 
     #[test]
     fn cooldown_becomes_runnable_at_deadline_not_before() {
-        let s = JobState::Cooldown { until_ms: 10_000, reason: "FLOOD_WAIT_10".into() };
+        let s = JobState::Cooldown {
+            until_ms: 10_000,
+            reason: "FLOOD_WAIT_10".into(),
+        };
         assert!(!s.is_runnable(9_999));
         assert!(s.is_runnable(10_000));
     }
@@ -310,7 +357,11 @@ mod tests {
     #[test]
     fn terminal_states_are_terminal() {
         assert!(JobState::Done.is_terminal());
-        assert!(JobState::Failed { reason: "x".into(), attempts: 1 }.is_terminal());
+        assert!(JobState::Failed {
+            reason: "x".into(),
+            attempts: 1
+        }
+        .is_terminal());
         assert!(!JobState::Waiting.is_terminal());
     }
 
@@ -344,8 +395,18 @@ mod tests {
     #[test]
     fn state_keys_are_stable() {
         assert_eq!(JobState::Waiting.key(), "waiting");
-        assert_eq!(JobState::Cooldown { until_ms: 1, reason: "r".into() }.key(), "cooldown");
-        assert_eq!(JobState::NetworkWaiting { since_ms: 1 }.key(), "network-waiting");
+        assert_eq!(
+            JobState::Cooldown {
+                until_ms: 1,
+                reason: "r".into()
+            }
+            .key(),
+            "cooldown"
+        );
+        assert_eq!(
+            JobState::NetworkWaiting { since_ms: 1 }.key(),
+            "network-waiting"
+        );
         assert_eq!(JobState::VaultLocked.key(), "vault-locked");
     }
 }
