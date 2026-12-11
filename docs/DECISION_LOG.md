@@ -111,3 +111,117 @@ client remains a trait until F3 (grammers vs TDLib decided in F2 spike).
   actually read. TDENC2 compatibility is **not** adopted; our own format.
 - Consequence: all REA notes paraphrase behaviour; short quoted fragments only
   with `path:line` and license context (prompt §1.10).
+
+---
+
+## F2 SPIKE RESULTS — measured, not estimated
+
+**Spike code:** `core/tg-spike` (a `publish = false` binary crate, never a
+dependency of `tg-ffi`, therefore never shipped).
+**Run:** https://github.com/akunaiku2-ux/RustTDSikikAAAA/actions/runs/48895807972
+**Commit:** `54968f19d7cec5b1a59ed5b3293c567c496d7766` · **Conclusion:** success · job
+`android debug apk (arm64-v8a)`.
+
+### D-011 · Telegram client = **grammers 0.12.0** (DEFAULT LOCKED)
+
+**Evidence `[HASIL-CI]` (aarch64-linux-android, NDK 29, release, opt-level=z,
+lto=thin, strip=true):**
+
+| Measurement | Value |
+|---|---|
+| Spike binary (full grammers stack linked: client, mtsender, session, mtproto, crypto, tl-types) | **483,296 bytes** |
+| Shipped `libtg_ffi.so` in the same run (uniffi bridge only) | 613,032 bytes |
+| Compile time for the grammers stack | 29.6 s (cold, release) |
+| API surface proven to compile | `Client::new`, `SenderPool::new`, `MemorySession` |
+
+The whole MTProto stack is **under 0.5 MB** on arm64 — decisively cheaper than
+bundling TDLib, whose prebuilt aarch64 `libtdjson.so` is measured in tens of MB
+and which requires a C++ build (telegrive had to ship a custom CI script for
+it). Since we only need *storage operations* (upload parts, download ranges,
+send/delete messages, manage channels), grammers' high-level API covers 100 % of
+our surface as verified in the 0.12.0 docs:
+
+- `Client::iter_download(&Downloadable)` — byte-range download iteration,
+- `Client::upload_stream(&mut S, size, name)` / `upload_file(path)` — streamed
+  upload with known size,
+- `Client::send_message(peer, InputMessage)` — post a document to a channel,
+- `Client::delete_messages(peer, &[i32])` — batch delete (≤100),
+- `Client::iter_messages(peer)`, `get_messages_by_id`, `pin_message`,
+  `get_pinned_message`, `iter_dialogs`,
+- `Client::request_login_code(phone, api_hash)` / `sign_in` / `bot_sign_in` /
+  `is_authorized` — user login **and** bot login (needed for the bot pool).
+
+**Risk accepted and mitigated:** the upstream GitHub repo
+`Lonami/grammers` is **archived** (2026-02-10) and development moved to
+Codeberg (`codeberg.org/Lonami/grammers`); crates.io still ships 0.12.0
+(published 2026-11-08, 236k+ downloads on the crate family). Mitigations:
+1. **vendor at a pinned version** — `Cargo.lock` + `cargo vendor` in F3 so a
+   future disappearance of the crate cannot break the build;
+2. the `TgClient` trait in `tg-telegram` is the only place grammers types
+   appear, so a swap to TDLib remains a one-crate change (Plan B);
+3. `cargo deny` continues to monitor advisories for the whole tree.
+
+**Plan B (recorded, not chosen):** TDLib via `tdlib-rs`/`td-json`, prebuilt
+binaries only with **verified checksums**, size budget re-measured, and the
+`TgClient` trait unchanged. Trigger for Plan B: a blocking grammers bug, a
+Telegram layer incompatibility, or upstream abandonment making the vendored
+tree unusable (e.g. a required TL layer).
+
+### D-012 · Session storage = **our own `Session` impl on rusqlite**
+
+`grammers-session 0.12.0`'s `SqliteSession` pulls **libsql** (its
+`sqlite-storage` feature → `dep:libsql` + `dep:tokio`), which would add a second
+SQLite implementation next to our `rusqlite` **bundled** store. Verified
+`[TERVERIFIKASI-KODE]` from crates.io metadata for 0.12.0.
+
+**Decision:** depend on `grammers-session` with
+`default-features = false` (which is exactly what `grammers-client 0.12.0` does
+itself — verified in its dependency list) and implement the `Session` trait over
+our own SQLite connection, storing the session blob **encrypted**
+(Keystore-wrapped key on the Kotlin side; see `docs/ENCRYPTION_SPEC.md`).
+
+Consequences: one SQLite, one WAL, one backup story; session survives restarts;
+no libsql build for Android. Cost: we must implement `Session` (dc options,
+auth keys, peer cache, update state) — a contained, testable piece of work with
+the trait's own contract as the spec.
+
+### D-013 · Async runtime = tokio multi-thread, `worker_threads = 2..4`
+
+Confirmed viable: grammers requires tokio (`rt`, `macros`); uniffi's `tokio`
+feature drives async FFI on the same runtime. Keeping the pool small (2–4)
+bounds battery/RAM on device (to be measured there, not here).
+
+### D-014 · DB = **rusqlite 0.44 bundled** (spike outcome)
+
+Chosen over `sqlx` because: (a) bundled SQLite compiles to aarch64 with the NDK
+without a system SQLite, (b) no async/send complexity in a mobile app where the
+DB is small and local, (c) one connection guarded by a dedicated blocking task,
+(d) already green in CI (`tg-store` migrations test). `sqlx` would add
+`sqlx-core` + `sqlx-macros` + a second async layer for no benefit here.
+`[HASIL-CI]` the crate compiles for aarch64 in the same run that built the APK.
+
+### D-015 · HTTP loopback = `axum`/`hyper` on 127.0.0.1 (F3)
+
+Not part of the spike measurement: it is pure-Rust and small; it will be sized
+when `tg-stream` lands. Default recorded in `docs/ARCHITECTURE.md`.
+
+### D-016 · Torrent engine = `librqbit` (trial in F6)
+
+Deferred: not measurable without code. Acceptance criteria when trialled:
+compiles for aarch64, APK size delta < 5 MB, licence compatible (checked at that
+time), and a clean shutdown path. If it fails, the fallback is “no torrent
+support” documented in `docs/LIMITATIONS.md` rather than a size blow-out.
+
+### D-017 · New supply-chain finding: 3 unmaintained crates in the uniffi tree
+
+`cargo audit` in run `48895582148` reported **warnings** (not vulnerabilities):
+`basic-toml 0.1.10` (RUSTSEC-2026-0374), `bincode 1.3.3` (RUSTSEC-2025-0141),
+`paste 1.0.15` (RUSTSEC-2024-0436) — all pulled in by `uniffi_bindgen`
+(build-time scaffolding), not by our runtime path.
+
+Decision: keep `uniffi 0.28.3` for now (build-time only), record the finding
+here, and re-evaluate at F4 when bindings are actually generated. If any of
+these crates ends up in the **shipped** `.so` (verifiable with `cargo tree -e
+features -i bincode` on the release build), upgrade uniffi or drop the
+`uniffi_bindgen` feature. `cargo audit` failures remain non-blocking warnings
+until F7, and that policy is written down rather than implied.

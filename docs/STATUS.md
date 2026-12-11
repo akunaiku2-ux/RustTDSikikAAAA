@@ -1,6 +1,6 @@
 # STATUS — TG Cloud
 
-_Updated: 2026-12-11 (session 1) · Phase: **F0 CLOSED → F1 REA in progress**_
+_Updated: 2026-12-11 (session 1) · Phase: **F2 CLOSED → F3 core implementation next**_
 
 ## ✅ GERBANG F0 — LULUS (with evidence)
 
@@ -40,8 +40,23 @@ Fixed en route (each verified by a run):
    → compileSdk/targetSdk 37.
 7. `48893521958` **all green**.
 
-### F1 — REA · **IN PROGRESS**
-Ephemeral evidence gathered for all five repos (see `docs/rea/*.md`, being written now).
+### F1 — REA · **CLOSED**
+Run `48894474872` · commit `a03f4cf` · **success** · tag `gate-f1`.
+`docs/rea/` complete for all five repos + SYNTHESIS + COVERAGE + LICENSE-NOTES.
+
+### F2 — Architecture spikes · **CLOSED**
+Run `48895807972` · commit `54968f19` · **success** · tag `gate-f2`.
+
+Measured `[HASIL-CI]`:
+- grammers 0.12.0 full stack compiles for `aarch64-linux-android` and links to
+  **483,296 bytes** (release, opt-level=z, lto=thin, strip).
+- uniffi bridge alone: 613,032 bytes.
+- grammers stack cold compile: 29.6 s.
+- Decision `D-011`: grammers chosen; `D-012`: own `Session` over rusqlite (no
+  libsql); `D-014`: rusqlite 0.44 bundled; `D-017`: 3 unmaintained crates in the
+  uniffi *build-time* tree, recorded as warnings.
+- Upstream risk recorded: `Lonami/grammers` GitHub repo archived 2026-02-10,
+  development on Codeberg; mitigations = vendoring + `TgClient` trait boundary.
 
 ## Open issues / risks
 
@@ -56,9 +71,12 @@ Ephemeral evidence gathered for all five repos (see `docs/rea/*.md`, being writt
    the 612 KiB release .so is the real figure — packaging uses the debug path
    here. To be re-measured for release builds in F8.
 
-## Next steps
+## Next steps (F3)
 
-1. Write `docs/rea/*.md` for all 5 repos + `SYNTHESIS.md` + `teldrive-botpool.md`
-   + `telegram-drive.md`; fill `COVERAGE.md` percentages.
-2. F2 spikes: grammers vs TDLib, rusqlite vs sqlx (CI compile + size only).
-3. F3 core implementation in small verified increments.
+1. `tg-telegram`: implement `Session` on rusqlite (encrypted blob), connection
+   wrapper around `SenderPool`/`Client`, `TgClient` impl, error mapping from
+   `InvocationError` → `ErrorKind` (unit-tested with a fake).
+2. `tg-chunk`: wire per-part SHA-256 + chunk ledger.
+3. `tg-transfer`: job state machine (Waiting/Running/Cooldown/NetworkWaiting/
+   Failed) with `Clock` injection, resumable checkpoints.
+4. Keep every step small: each increment must land with a green CI run.
