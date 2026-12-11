@@ -109,18 +109,20 @@ jobs:
             echo '```'
             for f in "${CI_LOG_DIR}"/*.log; do
               [ -f "$f" ] || continue
-              echo "== $(basename "$f") (last 200 lines)"
-              tail -200 "$f"
+              echo "== $(basename "$f")"
+              grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -40 || true
+              echo "-- tail --"
+              tail -40 "$f"
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # Annotations are readable via the API even when job logs are not.
           for f in "${CI_LOG_DIR}"/*.log; do
             [ -f "$f" ] || continue
-            body=$(tail -120 "$f" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
+            hits=$(grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -60 || true)
+            [ -z "$hits" ] && continue
+            body=$(echo "$hits" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
             echo "::error title=rust-check/$(basename "$f")::${body}"
           done
-
   rust-supply-chain:
     name: cargo-deny + audit
     runs-on: ubuntu-24.04
@@ -174,18 +176,20 @@ jobs:
             echo '```'
             for f in "${CI_LOG_DIR}"/*.log; do
               [ -f "$f" ] || continue
-              echo "== $(basename "$f") (last 200 lines)"
-              tail -200 "$f"
+              echo "== $(basename "$f")"
+              grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -40 || true
+              echo "-- tail --"
+              tail -40 "$f"
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # Annotations are readable via the API even when job logs are not.
           for f in "${CI_LOG_DIR}"/*.log; do
             [ -f "$f" ] || continue
-            body=$(tail -120 "$f" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
-            echo "::error title=supply-chain/$(basename "$f")::${body}"
+            hits=$(grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -60 || true)
+            [ -z "$hits" ] && continue
+            body=$(echo "$hits" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
+            echo "::error title=cargo-deny/audit/$(basename "$f")::${body}"
           done
-
   android-debug:
     name: android debug apk (arm64-v8a)
     runs-on: ubuntu-24.04
@@ -270,6 +274,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Upload gradle HTML report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-reports
+          path: |
+            android/app/build/reports/
+            android/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Report failure context
         if: failure()
         run: |
@@ -278,18 +293,20 @@ jobs:
             echo '```'
             for f in "${CI_LOG_DIR}"/*.log; do
               [ -f "$f" ] || continue
-              echo "== $(basename "$f") (last 200 lines)"
-              tail -200 "$f"
+              echo "== $(basename "$f")"
+              grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -40 || true
+              echo "-- tail --"
+              tail -40 "$f"
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # Annotations are readable via the API even when job logs are not.
           for f in "${CI_LOG_DIR}"/*.log; do
             [ -f "$f" ] || continue
-            body=$(tail -120 "$f" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
+            hits=$(grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -60 || true)
+            [ -z "$hits" ] && continue
+            body=$(echo "$hits" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
             echo "::error title=android-debug/$(basename "$f")::${body}"
           done
-
   apk-verify:
     name: apk verify (abi / 16 kb / signature / size)
     runs-on: ubuntu-24.04

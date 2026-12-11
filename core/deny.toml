@@ -36,12 +36,10 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-version = 2
 multiple-versions = "allow"
 wildcards = "deny"
 
 [sources]
-version = 2
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
