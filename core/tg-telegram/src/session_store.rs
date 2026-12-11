@@ -169,8 +169,7 @@ mod tests {
     use super::*;
 
     fn store() -> Connection {
-        let conn = Connection::open_in_memory().expect("memory db");
-        conn
+        Connection::open_in_memory().expect("memory db")
     }
 
     #[test]
