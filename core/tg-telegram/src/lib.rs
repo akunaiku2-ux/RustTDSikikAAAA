@@ -5,13 +5,27 @@
 //! spike (see docs/DECISION_LOG.md). Tests use a fake implementation that
 //! injects FLOOD_WAIT, timeouts, and DC migration.
 //!
-//! F0 status: trait + error classification only. Real client lands in F3.
+//! F3 status: trait + error classification, sealed session persistence
+//! (`seal`, `snapshot`, `session_store`), the grammers `Session` bridge
+//! (`session_bridge::DbSession`) and invocation error classification
+//! (`invocation`), composed end-to-end by `vault`. The live `TgClient`
+//! over `SenderPool` lands next.
 
 #![forbid(unsafe_code)]
 
+pub mod invocation;
+pub mod seal;
+pub mod session_bridge;
 pub mod session_store;
+pub mod snapshot;
+pub mod vault;
 
+pub use invocation::{classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure};
+pub use seal::{open_frame, seal_frame, session_aad, SealKey};
+pub use session_bridge::DbSession;
 pub use session_store::{SealedSession, SessionLookup, SessionStore};
+pub use snapshot::SessionSnapshot;
+pub use vault::{unix_now_ms, SessionVault};
 
 use serde::{Deserialize, Serialize};
 use tg_core_types::{ChannelId, MessageId};

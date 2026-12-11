@@ -83,6 +83,10 @@ impl<'c> SessionStore<'c> {
     }
 
     /// Store (or replace) the sealed session for an account.
+    ///
+    /// Also the write half of [`SessionStore::lookup`]: both share one
+    /// statement so a reader can never observe a row a writer did not intend
+    /// to expose.
     pub fn put(&self, account_id: &str, sealed: &SealedSession, now_ms: u64) -> CoreResult<()> {
         if account_id.trim().is_empty() {
             return Err(CoreError::InvalidArgument("empty account id".into()));
@@ -99,7 +103,7 @@ impl<'c> SessionStore<'c> {
                  ON CONFLICT(account_id) DO UPDATE SET
                    sealed_blob = excluded.sealed_blob,
                    updated_ms = excluded.updated_ms",
-                params![account_id, sealed.expose(), now_ms as i64],
+                params![account_id, sealed.expose(), clamp_ms(now_ms)],
             )
             .map_err(map_err)?;
         Ok(())
@@ -157,6 +161,11 @@ impl<'c> SessionStore<'c> {
             .map_err(map_err)?;
         Ok(n.max(0) as u64)
     }
+}
+
+/// SQLite INTEGER is signed; a millisecond timestamp must never wrap negative.
+fn clamp_ms(now_ms: u64) -> i64 {
+    now_ms.min(i64::MAX as u64) as i64
 }
 
 fn map_err(e: rusqlite::Error) -> CoreError {
