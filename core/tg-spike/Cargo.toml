@@ -1,0 +1,22 @@
+[package]
+name = "tg-spike"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# F2 SPIKE CRATE — measures whether the real Telegram stack compiles for
+# aarch64-linux-android and how big it is. Never shipped: excluded from
+# release builds by not being a dependency of tg-ffi.
+# Delete or keep as a size-regression probe (see docs/DECISION_LOG.md D-011).
+
+[dependencies]
+grammers-client = { version = "0.12.0", default-features = false }
+grammers-session = { version = "0.12.0", default-features = false }
+tokio.workspace = true
+
+[[bin]]
+name = "tg-spike"
+path = "src/main.rs"
