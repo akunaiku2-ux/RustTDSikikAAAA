@@ -11,6 +11,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod range;
+
+pub use range::{map_range_to_parts, CipherRange, EnvelopeSizing, PartSlice};
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
