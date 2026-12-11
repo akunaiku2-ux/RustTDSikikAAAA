@@ -73,7 +73,7 @@ Measured `[HASIL-CI]`:
 
 ### F3 — Rust core · **IN PROGRESS** (foundation landed)
 
-Run `48898782171` · commit `5f9f0f9` · **success** · **40 tests green**
+Run `48898782171` · commit `00810597f61e792f7c53aba28bfb95ca87322628` · **success** · **40 tests green**
 (`tg-chunk` 15, `tg-telegram` 11, `tg-transfer` 11, others 3+2+2+1+1+1+1).
 
 Landed and verified `[HASIL-CI]`:
