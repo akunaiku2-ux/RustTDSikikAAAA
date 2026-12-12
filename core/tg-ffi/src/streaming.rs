@@ -231,7 +231,10 @@ mod tests {
             Err(BridgeError::SessionUnreadable { reason }) => {
                 assert!(reason.contains("integrity"), "{reason}")
             }
-            Err(e) => panic!("expected SessionUnreadable, got variant {}", variant_name(&e)),
+            Err(e) => panic!(
+                "expected SessionUnreadable, got variant {}",
+                variant_name(&e)
+            ),
             Ok(_) => panic!("a wrong key must not start a server"),
         }
     }
