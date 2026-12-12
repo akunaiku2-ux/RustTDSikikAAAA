@@ -23,7 +23,7 @@ pub use manifest::{
 pub use upload::{
     drive, drive_to_completion, explain, manifest_from_json, manifest_json, plan_upload,
     source_still_matches, status_of, DriveOutcome, SharedClient, StopReason, UploadStatus,
-    DEFAULT_PART_BYTES, MAX_PART_BYTES,
+    DEFAULT_PART_BYTES,
 };
 
 use serde::{Deserialize, Serialize};

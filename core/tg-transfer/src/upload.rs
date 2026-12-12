@@ -47,9 +47,10 @@ use crate::manifest::{from_planned, plan_from_reader, PartManifest, PlannedPart}
 /// a fraction of a percent of re-upload.
 pub const DEFAULT_PART_BYTES: u64 = 512 * 1024;
 
-/// Hard ceiling for one part: Telegram rejects documents above 2 GB, and the
-/// manifest format rejects anything above this too (D-036).
-pub const MAX_PART_BYTES: u64 = 1_900_000_000;
+/// Hard ceiling for one part, re-exported from the manifest so there is
+/// exactly **one** definition (D-036): Telegram rejects documents above 2 GB,
+/// and the manifest format rejects anything above this too.
+pub use crate::manifest::MAX_PART_BYTES;
 
 /// Why a drive stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -793,7 +794,7 @@ mod tests {
         let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
             .await
             .unwrap();
-        match out.stop {
+        match &out.stop {
             StopReason::SourceChanged(msg) => assert!(msg.contains("changed on disk"), "{msg}"),
             other => panic!("expected SourceChanged, got {other:?}"),
         }
