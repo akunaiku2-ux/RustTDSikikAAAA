@@ -40,9 +40,9 @@ pub fn read_header<R: Read + Seek>(reader: &mut R) -> CoreResult<OpenedHeader> {
         .seek(SeekFrom::Start(0))
         .map_err(|e| CoreError::InvalidArgument(format!("seek to header: {e}")))?;
     let mut len_bytes = [0u8; 4];
-    reader
-        .read_exact(&mut len_bytes)
-        .map_err(|e| CoreError::InvalidArgument(format!("blob shorter than its length prefix: {e}")))?;
+    reader.read_exact(&mut len_bytes).map_err(|e| {
+        CoreError::InvalidArgument(format!("blob shorter than its length prefix: {e}"))
+    })?;
     let json_len = u32::from_le_bytes(len_bytes) as usize;
     if json_len > crate::MAX_HEADER_BYTES {
         return Err(CoreError::InvalidArgument(format!(
@@ -51,9 +51,9 @@ pub fn read_header<R: Read + Seek>(reader: &mut R) -> CoreResult<OpenedHeader> {
         )));
     }
     let mut raw = vec![0u8; json_len];
-    reader
-        .read_exact(&mut raw)
-        .map_err(|e| CoreError::InvalidArgument(format!("blob truncated inside the header: {e}")))?;
+    reader.read_exact(&mut raw).map_err(|e| {
+        CoreError::InvalidArgument(format!("blob truncated inside the header: {e}"))
+    })?;
     let header = ObjectHeader::from_bytes(&raw)?;
     Ok(OpenedHeader {
         header,
@@ -259,8 +259,7 @@ mod tests {
         let opened = read_header(&mut reader).unwrap();
         let mut total = 0u64;
         for offset in [0u64, 100_000, 400_000] {
-            let read =
-                decrypt_range_with_header(&mut reader, &key, &opened, offset, 100).unwrap();
+            let read = decrypt_range_with_header(&mut reader, &key, &opened, offset, 100).unwrap();
             total += read.plaintext.len() as u64;
         }
         assert_eq!(total, 300);
@@ -289,7 +288,9 @@ mod tests {
         let wrong = Key32::from_bytes([0x77u8; 32]);
         let mut cursor = Cursor::new(blob);
         match decrypt_range(&mut cursor, &wrong, 0, 100) {
-            Err(CoreError::Integrity(msg)) => assert!(msg.contains("failed authentication"), "{msg}"),
+            Err(CoreError::Integrity(msg)) => {
+                assert!(msg.contains("failed authentication"), "{msg}")
+            }
             other => panic!("expected Integrity, got {other:?}"),
         }
     }
@@ -298,7 +299,10 @@ mod tests {
     fn the_eof_contract_matches_the_in_memory_api() {
         let (blob, key) = sealed(1000, 64 * 1024);
         let mut cursor = Cursor::new(blob);
-        assert!(decrypt_range(&mut cursor, &key, 1001, 10).is_err(), "past EOF");
+        assert!(
+            decrypt_range(&mut cursor, &key, 1001, 10).is_err(),
+            "past EOF"
+        );
         let clamped = decrypt_range(&mut cursor, &key, 995, 100).unwrap();
         assert_eq!(clamped.plaintext.len(), 5);
         let empty = decrypt_range(&mut cursor, &key, 1000, 10).unwrap();
