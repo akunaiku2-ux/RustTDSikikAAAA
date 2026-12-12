@@ -277,10 +277,15 @@ mod tests {
     #[test]
     fn a_truncated_or_corrupt_window_fails_closed() {
         let (blob, key) = sealed(200 * 1024, 64 * 1024);
-        // Truncated file: the last record is missing.
+        // Truncated file: the last record is missing. The read must ask for a
+        // range that actually touches it (190 000 was inside record 2, which
+        // is intact — a test that expects failure has to aim at the damage).
         let cut = blob[..blob.len() - 500].to_vec();
         let mut cursor = Cursor::new(cut);
-        assert!(decrypt_range(&mut cursor, &key, 190_000, 1000).is_err());
+        assert!(
+            decrypt_range(&mut cursor, &key, 195_000, 5000).is_err(),
+            "reading into the missing tail must fail"
+        );
 
         // Flipped bit in the middle record.
         let mut broken = blob.clone();
