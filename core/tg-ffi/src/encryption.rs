@@ -26,7 +26,6 @@ use tg_crypto::{
     header_hash_hex, open_header, open_range, record_count, seal, KeyMaterial, ObjectHeader,
     SealRequest, SealedObject, SlotKind,
 };
-use uniffi::export;
 
 /// Cap for in-memory sealing. A part may be 1.9 GB on disk, but passing that
 /// through one FFI call would mean a 1.9 GB `Vec` plus a 1.9 GB Kotlin copy;
@@ -222,7 +221,7 @@ pub fn decrypt_range_to_file(
 ) -> Result<RangeResult, BridgeError> {
     let material = to_material(&keys)?;
     let blob = read_capped(Path::new(&sealed_path))?;
-    let read = open_range(&blob, &material, offset, len)?;
+    let read = open_with_any(&material, |m| open_range(&blob, m, offset, len))?;
     write_atomically(Path::new(&out_path), &read.plaintext)?;
     Ok(RangeResult {
         plaintext_bytes: read.plaintext.len() as u64,
@@ -236,7 +235,7 @@ pub fn decrypt_range_to_file(
 pub fn decrypt_file_info(sealed_path: String, keys: Vec<KeyInput>) -> Result<String, BridgeError> {
     let material = to_material(&keys)?;
     let blob = read_capped(Path::new(&sealed_path))?;
-    let (_, name, _) = tg_crypto::open_all(&blob, &material)?;
+    let (_, name, _) = open_with_any(&material, |m| tg_crypto::open_all(&blob, m))?;
     Ok(name)
 }
 
@@ -258,7 +257,7 @@ pub fn decrypt_name(sealed_path: String, keys: Vec<KeyInput>) -> Result<String, 
     let material = to_material(&keys)?;
     let blob = read_capped(Path::new(&sealed_path))?;
     let header = open_header(&blob)?;
-    Ok(tg_crypto::open_name(&header, &material)?)
+    open_with_any(&material, |m| tg_crypto::open_name(&header, m))
 }
 
 /// SHA-256 of a file, hex. Exposed so the UI can show a digest without
@@ -276,6 +275,31 @@ pub fn file_sha256(path: String) -> Result<String, BridgeError> {
         sha2::Digest::update(&mut hasher, &buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Try every supplied secret until one works.
+///
+/// Order matters only for cost: a vault slot is a cheap HKDF, a passphrase
+/// slot is an Argon2id run, so vault keys come first. Returning the first
+/// success (not a list of failures) is what the caller wants; if none works we
+/// report the *last* error, which for a single-secret call is the real one.
+fn open_with_any<T>(
+    materials: &[KeyMaterial],
+    mut attempt: impl FnMut(&KeyMaterial) -> tg_core_types::CoreResult<T>,
+) -> Result<T, BridgeError> {
+    let mut ordered: Vec<&KeyMaterial> = materials
+        .iter()
+        .filter(|m| matches!(m, KeyMaterial::Vault(_)))
+        .collect();
+    ordered.extend(materials.iter().filter(|m| !matches!(m, KeyMaterial::Vault(_))));
+    let mut last: Option<BridgeError> = None;
+    for material in ordered {
+        match attempt(material) {
+            Ok(value) => return Ok(value),
+            Err(e) => last = Some(e.into()),
+        }
+    }
+    Err(last.unwrap_or_else(|| invalid("no key material supplied")))
 }
 
 fn to_material(keys: &[KeyInput]) -> Result<Vec<KeyMaterial>, BridgeError> {
