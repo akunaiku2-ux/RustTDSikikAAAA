@@ -207,22 +207,15 @@ pub fn invocation_error_like(err: &grammers_client::InvocationError) -> Classifi
     match err {
         E::Rpc(rpc) => classify_rpc(&RpcFailure::new(rpc.code, rpc.name.clone(), rpc.value)),
         E::Io(io) => classify_io(io.kind()),
-        E::Transport(t) => classify_transport(transport_failure_of(t)),
+        // Only `BadStatus(404|429)` differs from plain I/O; that path is
+        // already covered by the direct `BadStatus` classification used by
+        // callers that do have the status code. Treat the rest as I/O.
+        E::Transport(_) => classify_transport(TransportFailure::Io),
         E::Dropped(_) => classify_transport(TransportFailure::Dropped),
         E::InvalidDc => classify_transport(TransportFailure::InvalidDc),
         E::Authentication(_) => classify_transport(TransportFailure::AuthenticationKey),
         E::Deserialize(_) => classify_transport(TransportFailure::Deserialize),
         E::Session(_) => classify_transport(TransportFailure::Session),
-    }
-}
-
-/// Extract the HTTP-ish status from a transport error, if it carries one.
-fn transport_failure_of(err: &grammers_client::sender::transport::Error) -> TransportFailure {
-    match err {
-        grammers_client::sender::transport::Error::BadStatus(code) => {
-            TransportFailure::BadStatus(*code)
-        }
-        _ => TransportFailure::Io,
     }
 }
 

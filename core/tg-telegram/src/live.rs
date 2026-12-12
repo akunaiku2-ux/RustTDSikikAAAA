@@ -26,7 +26,7 @@
 //! * Telegram caps `delete_messages` at 100 ids per call; [`batch`] enforces it
 //!   instead of letting the server reject the request.
 
-use crate::invocation::classify_transport;
+use crate::invocation::{classify_transport, TransportFailure};
 use crate::{BoxFuture, DocumentRef, ErrorKind, PartUpload, TgClientAsync, TgError};
 use grammers_client::media::Downloadable;
 use grammers_client::tl::enums::InputFileLocation;
