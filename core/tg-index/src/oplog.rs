@@ -556,8 +556,9 @@ mod tests {
         let mut st = IndexState::new();
         st.apply(&Op::create(stamp(1, 0, 1), fid(3), "a", "root", "text/plain").unwrap())
             .unwrap();
-        // Device 1 renamed at ms 9; device 2 deleted at ms 10. The delete is
-        // applied first, so the rename arrives *late* and loses.
+        // Device 1 renamed at ms 9, device 2 deleted at ms 10 — a genuine
+        // race. Apply the rename first so the delete has something to shadow;
+        // replaying in the other order is covered by the convergence test.
         st.apply(&Op::rename(stamp(9, 0, 1), fid(3), "late-rename").unwrap())
             .unwrap();
         st.apply(&Op::delete(stamp(10, 0, 2), fid(3)).unwrap())
@@ -570,8 +571,8 @@ mod tests {
             "the older rename still lands on its own field"
         );
         assert_eq!(st.tombstone_count(), 1);
-        // The delete arrived first, so the late rename is the loser: the
-        // report must name the discarded side, not the one that won.
+        // Delete-wins discarded the rename, so the report must name the
+        // discarded side with its value, not just bump a counter.
         assert!(st
             .conflicts
             .iter()
