@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod invocation;
+pub mod live;
 pub mod seal;
 pub mod session_bridge;
 pub mod session_store;
@@ -84,6 +85,33 @@ impl TgError {
             retry_after_secs: None,
         }
     }
+    pub fn invalid_argument(msg: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Permanent,
+            message: msg.into(),
+            retry_after_secs: None,
+        }
+    }
+
+    /// Build from a grammers `InvocationError` via the tested classifier.
+    pub fn from_invocation(err: &grammers_client::InvocationError) -> Self {
+        let classified = crate::invocation::invocation_error_like(err);
+        Self {
+            kind: classified.kind,
+            message: classified.message,
+            retry_after_secs: classified.retry_after_secs,
+        }
+    }
+
+    /// Build from an I/O error raised while streaming to/from Telegram.
+    pub fn from_io(err: &std::io::Error) -> Self {
+        let classified = crate::invocation::classify_io(err.kind());
+        Self {
+            kind: classified.kind,
+            message: classified.message,
+            retry_after_secs: classified.retry_after_secs,
+        }
+    }
 }
 
 /// Classify a raw Telegram error string (e.g. "FLOOD_WAIT_42").
@@ -147,6 +175,33 @@ pub trait TgClient: Send + Sync {
 
     /// Delete messages (batch, max 100 per call).
     fn delete_messages(&self, channel: ChannelId, messages: &[MessageId]) -> Result<(), TgError>;
+}
+
+/// Boxed async signature used by the live adapter.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// The same boundary as [`TgClient`], but async — this is what the live
+/// grammers adapter implements (`GrammersClient`) and what transfer code
+/// should depend on. [`TgClient`] stays for synchronous fakes and older tests.
+pub trait TgClientAsync: Send + Sync {
+    fn upload_part<'a>(
+        &'a self,
+        part: &'a PartUpload,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Result<DocumentRef, TgError>>;
+
+    fn download_range<'a>(
+        &'a self,
+        doc: &'a DocumentRef,
+        remote: &'a live::RemoteDocument,
+        offset: u64,
+        length: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, TgError>>;
+
+    fn delete_messages<'a>(
+        &'a self,
+        messages: &'a [MessageId],
+    ) -> BoxFuture<'a, Result<usize, TgError>>;
 }
 
 /// A fake client for tests: records calls and injects scripted errors.

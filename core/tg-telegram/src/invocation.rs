@@ -196,6 +196,36 @@ pub fn classify_transport(failure: TransportFailure) -> Classified {
     }
 }
 
+/// Bridge a real `grammers_client::InvocationError` into [`Classified`].
+///
+/// This is the only place that knows the grammers enum's shape; everything
+/// else consumes [`Classified`]. `Rpc` uses the server-provided name/value so
+/// `FLOOD_WAIT` keeps its seconds; `Transport(BadStatus)` is mapped through
+/// [`TransportFailure`] so 404/429 are not mistaken for plain I/O.
+pub fn invocation_error_like(err: &grammers_client::InvocationError) -> Classified {
+    use grammers_client::InvocationError as E;
+    match err {
+        E::Rpc(rpc) => classify_rpc(&RpcFailure::new(rpc.code, rpc.name.clone(), rpc.value)),
+        E::Io(io) => classify_io(io.kind()),
+        E::Transport(t) => classify_transport(transport_failure_of(t)),
+        E::Dropped(_) => classify_transport(TransportFailure::Dropped),
+        E::InvalidDc => classify_transport(TransportFailure::InvalidDc),
+        E::Authentication(_) => classify_transport(TransportFailure::AuthenticationKey),
+        E::Deserialize(_) => classify_transport(TransportFailure::Deserialize),
+        E::Session(_) => classify_transport(TransportFailure::Session),
+    }
+}
+
+/// Extract the HTTP-ish status from a transport error, if it carries one.
+fn transport_failure_of(err: &grammers_client::sender::transport::Error) -> TransportFailure {
+    match err {
+        grammers_client::sender::transport::Error::BadStatus(code) => {
+            TransportFailure::BadStatus(*code)
+        }
+        _ => TransportFailure::Io,
+    }
+}
+
 /// Map a standard I/O error kind (kept separate so callers can decide).
 pub fn classify_io(kind: IoErrorKind) -> Classified {
     let (k, msg) = match kind {

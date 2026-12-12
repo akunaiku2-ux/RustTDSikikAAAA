@@ -17,4 +17,5 @@ serde_json.workspace = true
 chacha20poly1305.workspace = true
 rand.workspace = true
 zeroize.workspace = true
+grammers-client = { version = "0.12.0", default-features = false }
 grammers-session = { version = "0.12.0", default-features = false, features = ["serde"] }
