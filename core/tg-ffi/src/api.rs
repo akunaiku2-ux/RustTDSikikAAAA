@@ -1,0 +1,256 @@
+//! F4 API surface: everything Kotlin is allowed to call.
+//!
+//! Rules that shape this module:
+//! * **No secrets cross the FFI in return values.** Keys and session blobs are
+//!   never returned; only counts, sizes and booleans are.
+//! * **No panics cross the FFI.** Every fallible function returns a typed
+//!   `BridgeError` (a UniFFI error enum), never a panic and never a raw string.
+//! * **Formatting lives in Rust.** DTOs are proper UniFFI records, not
+//!   pre-serialized JSON, so Kotlin gets real types instead of string parsing.
+//! * **Kotlin holds no business logic** (`docs/ARCHITECTURE.md §11.3`); these
+//!   functions are the entire contract.
+//!
+//! The F3 size probes (`probe_range_plan`, `probe_classify_message`) were
+//! replaced here by [`range_plan`] and [`classify_telegram_error`], which are
+//! the same computation under a real, documented name.
+
+use crate::BRIDGE_VERSION;
+use tg_core_types::AppConfig;
+use tg_telegram::{ErrorKind, RangePlan, RpcFailure};
+use uniffi::export;
+
+/// Typed error: every failure mode is explicit on both sides of the bridge.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum BridgeError {
+    /// A caller-supplied value was rejected before any work was done.
+    #[error("invalid argument: {message}")]
+    InvalidArgument { message: String },
+    /// Configuration JSON did not parse or did not validate.
+    #[error("invalid configuration: {message}")]
+    InvalidConfiguration { message: String },
+    /// The sealed session could not be opened (wrong key, tampered row).
+    #[error("session could not be opened: {message}")]
+    SessionUnreadable { message: String },
+}
+
+/// A download range translated into iterator settings (server-side units).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RangePlanDto {
+    /// Chunk size the download iterator should use.
+    pub chunk_size: u32,
+    /// Whole chunks to skip.
+    pub skip_chunks: i32,
+    /// Bytes to discard from the front of the first chunk.
+    pub trim_front: u64,
+    /// Exact number of bytes the caller asked for.
+    pub take: u64,
+}
+
+impl From<RangePlan> for RangePlanDto {
+    fn from(p: RangePlan) -> Self {
+        Self {
+            chunk_size: p.chunk_size,
+            skip_chunks: p.skip_chunks,
+            trim_front: p.trim_front as u64,
+            take: p.take as u64,
+        }
+    }
+}
+
+/// Health of the native core, shown on the home screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CoreStatus {
+    /// Bridge ABI version (must match `CoreBridge.BRIDGE_VERSION`).
+    pub bridge_version: u32,
+    /// Crate version of the running core.
+    pub core_version: String,
+    /// True when the platform is 64-bit ARM (the only shipped ABI).
+    pub arm64: bool,
+    /// Number of stored (sealed) sessions. Never their contents.
+    pub stored_sessions: u64,
+}
+
+/// Ping: returns the bridge ABI version. Cheap; safe to call on every start.
+#[export(async_runtime = "tokio")]
+pub async fn ping() -> u32 {
+    BRIDGE_VERSION
+}
+
+/// Core status for the home screen.
+///
+/// `stored_sessions` is read from the caller-provided database handle in F4.5;
+/// until then it reports 0 rather than inventing a number.
+#[export(async_runtime = "tokio")]
+pub async fn core_status() -> CoreStatus {
+    CoreStatus {
+        bridge_version: BRIDGE_VERSION,
+        core_version: env!("CARGO_PKG_VERSION").to_string(),
+        arm64: cfg!(target_arch = "aarch64"),
+        stored_sessions: 0,
+    }
+}
+
+/// Translate a byte range into download-iterator settings.
+///
+/// Mirrors `tg_telegram::plan_range`; callable from Kotlin so the UI can show
+/// progress without reimplementing the arithmetic (and getting it subtly wrong).
+#[export(async_runtime = "tokio")]
+pub async fn range_plan(offset: u64, length: u64, file_size: u64) -> RangePlanDto {
+    tg_telegram::plan_range(offset, length, file_size).into()
+}
+
+/// Classify a Telegram error name (e.g. `FLOOD_WAIT` with value 42).
+///
+/// Returns one of `transient|rate-limit|permanent|auth`, the same vocabulary
+/// the Rust retry policy uses. `retry_after_secs` is the server-provided wait.
+#[export(async_runtime = "tokio")]
+pub async fn classify_telegram_error(
+    code: i32,
+    name: String,
+    value: Option<u32>,
+) -> ClassificationDto {
+    let c = tg_telegram::classify_rpc(&RpcFailure::new(code, name, value));
+    ClassificationDto {
+        kind: error_kind_name(c.kind).to_string(),
+        retry_after_secs: c.retry_after_secs,
+        message: c.message,
+    }
+}
+
+/// Result of classifying a Telegram error.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ClassificationDto {
+    /// `transient`, `rate-limit`, `permanent` or `auth`.
+    pub kind: String,
+    /// Server-provided wait in seconds, when the error carries one.
+    pub retry_after_secs: Option<u64>,
+    /// Reconstructed error name (never payload data).
+    pub message: String,
+}
+
+/// Stable wire name for an [`ErrorKind`]. Kept in sync by a unit test.
+pub fn error_kind_name(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::Transient => "transient",
+        ErrorKind::RateLimit => "rate-limit",
+        ErrorKind::Permanent => "permanent",
+        ErrorKind::Auth => "auth",
+    }
+}
+
+/// Default application configuration as JSON (non-secret values only).
+#[export(async_runtime = "tokio")]
+pub async fn default_config_json() -> String {
+    serde_json::to_string(&AppConfig::default()).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Parse a configuration JSON string, validating it in Rust.
+///
+/// Returns a typed error instead of the empty-string convention used in F0, so
+/// Kotlin cannot accidentally treat "failed" as "valid".
+#[export(async_runtime = "tokio")]
+pub fn parse_config_json(json: String) -> Result<AppConfigDto, BridgeError> {
+    let cfg: AppConfig = serde_json::from_str(&json).map_err(|e| BridgeError::InvalidConfiguration {
+        message: e.to_string(),
+    })?;
+    cfg.validate().map_err(|e| BridgeError::InvalidConfiguration {
+        message: e.to_string(),
+    })?;
+    Ok(AppConfigDto::from(cfg))
+}
+
+/// Configuration values that the UI may display or edit.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppConfigDto {
+    pub part_size_bytes: u64,
+    pub chunk_size_bytes: u64,
+    pub max_concurrent_parts_per_bot: u32,
+    pub max_concurrent_chunks_per_part: u32,
+    pub max_channel_messages_per_minute: u32,
+    pub cache_max_bytes: u64,
+    pub tokio_worker_threads: u32,
+}
+
+impl From<AppConfig> for AppConfigDto {
+    fn from(c: AppConfig) -> Self {
+        Self {
+            part_size_bytes: c.part_size_bytes,
+            chunk_size_bytes: c.chunk_size_bytes as u64,
+            max_concurrent_parts_per_bot: c.max_concurrent_parts_per_bot as u32,
+            max_concurrent_chunks_per_part: c.max_concurrent_chunks_per_part as u32,
+            max_channel_messages_per_minute: c.max_channel_messages_per_minute,
+            cache_max_bytes: c.cache_max_bytes,
+            tokio_worker_threads: c.tokio_worker_threads as u32,
+        }
+    }
+}
+
+/// Validate a part size before an upload starts, so the UI fails fast with a
+/// typed reason instead of after a network round trip.
+#[export(async_runtime = "tokio")]
+pub fn validate_part(name: String, size: u64) -> Result<(), BridgeError> {
+    let part = tg_telegram::PartUpload {
+        channel: tg_core_types::ChannelId(0),
+        name,
+        size,
+    };
+    tg_telegram::validate_part(&part).map_err(|e| BridgeError::InvalidArgument {
+        message: e.message,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn range_plan_dto_preserves_exact_arithmetic() {
+        let p = range_plan(0, 4096, 1 << 20).await;
+        assert_eq!(p.take, 4096);
+        assert_eq!(p.chunk_size % 1024, 0);
+        let edge = range_plan(1 << 20, 1, 1 << 20).await;
+        assert_eq!(edge.take, 0, "reading at EOF must ask for nothing");
+    }
+
+    #[tokio::test]
+    async fn permanent_errors_map_to_the_permanent_kind() {
+        let c = classify_telegram_error(403, "CHAT_WRITE_FORBIDDEN".into(), None).await;
+        assert_eq!(c.kind, "permanent");
+        assert_eq!(c.retry_after_secs, None);
+    }
+
+    #[tokio::test]
+    async fn auth_errors_map_to_auth() {
+        let c = classify_telegram_error(401, "SESSION_REVOKED".into(), None).await;
+        assert_eq!(c.kind, "auth");
+    }
+
+    #[tokio::test]
+    async fn config_dto_narrows_usize_fields_without_panicking() {
+        let cfg = AppConfig::default();
+        let dto = AppConfigDto::from(cfg.clone());
+        assert_eq!(dto.chunk_size_bytes, cfg.chunk_size_bytes as u64);
+        assert_eq!(dto.tokio_worker_threads, cfg.tokio_worker_threads as u32);
+    }
+
+    #[tokio::test]
+    async fn out_of_range_config_is_rejected_with_a_field_reason() {
+        let mut cfg = AppConfig::default();
+        cfg.part_size_bytes = 0;
+        let json = serde_json::to_string(&cfg).unwrap();
+        match parse_config_json(json).await {
+            Err(BridgeError::InvalidConfiguration { message }) => {
+                assert!(message.contains("part_size_bytes"), "{message}")
+            }
+            other => panic!("expected InvalidConfiguration, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn core_status_is_never_a_secret() {
+        let s = core_status().await;
+        // Nothing in the DTO can carry a key: all fields are numeric/version.
+        assert!(s.stored_sessions <= u64::from(u32::MAX));
+        assert!(!s.core_version.contains("session"));
+    }
+}
