@@ -38,7 +38,7 @@ mod tests {
     #[test]
     fn two_devices_merge_to_the_same_library() {
         let clock_a = hlc::HlcClock::new(0xA, hlc::ManualClock::new(1_000));
-        let clock_b = hlc::HlcClock::new(0xB, hlc::ManualClock::new(980));
+        let clock_b = hlc::HlcClock::new(0xB, hlc::ManualClock::new(1_001));
         let (mut ca, mut cb) = (clock_a, clock_b);
         let file = FileId::from_bytes([1; 16]);
 

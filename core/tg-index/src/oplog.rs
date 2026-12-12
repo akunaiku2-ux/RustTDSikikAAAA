@@ -19,8 +19,15 @@
 //!   invariants quietly break.
 //!
 //! Conflicts are **reported**, never hidden: [`IndexState::conflicts`] lists
-//! fields where two devices wrote within the same op batch, so the UI can show
+//! fields where two devices wrote the same field, so the UI can show
 //! "renamed on two devices" instead of silently picking a winner.
+//!
+//! Honest limitation: the *state* is order-independent (property-tested), but
+//! the *conflict list* is best-effort — it depends on what a device actually
+//! saw and in which order. An op arriving after a newer write to the same
+//! field is still reported; a `create` arriving late is not a conflict at all
+//! (it only establishes initial values). Nothing is discarded silently in
+//! either direction, but two devices may surface different conflict counts.
 
 #![forbid(unsafe_code)]
 
@@ -257,6 +264,10 @@ pub enum OpError {
 pub struct FieldValue {
     pub value: String,
     pub stamp: Hlc,
+    /// Op kind that produced this value. Needed to tell an *establishing*
+    /// write (`create`) from an *update*: overwriting a create is ordinary
+    /// editing, overwriting another device's update is a real conflict.
+    pub kind: OpKind,
 }
 
 /// A conflict report: two writes to the same field. The loser is recorded so
@@ -356,15 +367,44 @@ impl IndexState {
             .or_insert(op.hlc);
 
         let entry = self.entries.entry(op.file).or_default();
+        // A delete shadowing another device's update is reported too: the spec
+        // chose delete-wins, so the discarded edit must at least be visible.
+        let is_delete = op.kind == OpKind::Delete;
+        let shadowed: Vec<(Field, Hlc, String)> = if is_delete {
+            entry
+                .fields
+                .iter()
+                .filter_map(|(k, v)| {
+                    let field = Field::parse(k)?;
+                    (field != Field::Deleted
+                        && v.kind != OpKind::Create
+                        && v.stamp.device != op.hlc.device
+                        && v.stamp < op.hlc)
+                        .then(|| (field, v.stamp, v.value.clone()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (field, loser, losing_value) in shadowed {
+            self.conflicts.push(Conflict {
+                file: op.file,
+                field,
+                winner: op.hlc,
+                loser,
+                losing_value,
+            });
+        }
+
         for (key, value) in &op.payload {
             let field = Field::parse(key).ok_or_else(|| OpError::UnknownField(key.clone()))?;
             match entry.fields.get_mut(key) {
                 Some(current) if current.value == *value && current.stamp == op.hlc => {
-                    // Duplicate application: nothing to do, but still record
-                    // that this op was seen (watermark above).
+                    // Duplicate application: nothing to do, but the watermark
+                    // above still records that this op was seen.
                 }
                 Some(current) if op.hlc > current.stamp => {
-                    if current.value != *value {
+                    if current.value != *value && current.kind != OpKind::Create {
                         self.conflicts.push(Conflict {
                             file: op.file,
                             field,
@@ -375,21 +415,22 @@ impl IndexState {
                     }
                     current.value = value.clone();
                     current.stamp = op.hlc;
+                    current.kind = op.kind;
                     changed = true;
                 }
-                Some(_) => {
-                    // An older write arrived late: keep the newer value but
-                    // record that both devices wrote the same field.
-                    if entry
-                        .fields
-                        .get(key)
-                        .map(|c| c.value != *value)
-                        .unwrap_or(false)
+                Some(current) => {
+                    // An older write arrived late: the newer value stays. A
+                    // cross-device *update* is reported; a late `create` is
+                    // not a conflict — it only ever establishes initial values.
+                    if current.value != *value
+                        && current.stamp.device != op.hlc.device
+                        && current.kind != OpKind::Create
+                        && op.kind != OpKind::Create
                     {
                         self.conflicts.push(Conflict {
                             file: op.file,
                             field,
-                            winner: entry.fields[key].stamp,
+                            winner: current.stamp,
                             loser: op.hlc,
                             losing_value: value.clone(),
                         });
@@ -401,6 +442,7 @@ impl IndexState {
                         FieldValue {
                             value: value.clone(),
                             stamp: op.hlc,
+                            kind: op.kind,
                         },
                     );
                     changed = true;
@@ -748,7 +790,7 @@ mod tests {
     fn random_op_storms_converge_and_stay_idempotent() {
         // Mixed create/rename/move/tag/delete from 3 devices; replay twice in
         // shuffled order and compare against a sorted replay.
-        let files: Vec<FileId> = (0..5).map(fid).collect();
+        let files: Vec<FileId> = (1..=5).map(fid).collect();
         let mut ops = Vec::new();
         let mut rng = seed();
         let mut ms = 0u64;
