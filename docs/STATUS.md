@@ -279,6 +279,32 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F7.3 — Third device run: all four self-tests pass; a probe wrote a fake session
+
+**`[HASIL-PERANGKAT]`** 2026-12-13: the core loads and every self-test works on
+the phone. Recorded results (screenshot, run of tag `device-fix-2`):
+
+| Self-test | Result on device |
+|---|---|
+| Sealed session storage | `OK (Keystore key)` |
+| File encryption (TGCE) | `4 records, 200650 B sealed, 65552 B read for 512 B — matches` |
+| Recovery bundle | `1 object, 65536 B recovered — matches original` |
+| Range streaming (HTTP) | `video/mp4, port 46283, 307200 B, two ranges match` |
+
+This is the first **`[HASIL-PERANGKAT]`** evidence that TGCE encryption, the
+Keystore seal key, recovery bundles and HTTP range streaming all work on real
+Android hardware, not just in CI.
+
+**One thing on that screen was wrong:** `1 session(s)` before any login. The
+"Test encrypted session storage" button wrote a default snapshot into the app's
+**real** database (**D-040**). Fixed: the probe uses a scratch database and
+deletes it; new `stored_account_ids` / `forget_session` exports let a device
+remove the junk row; regression tests assert a probe leaves the user's database
+untouched.
+
+Run **`49009304221`** · 6/6 success (bootstrap job skipped: rerun dispatches as
+`workflow_dispatch`) · Rust **301** · Kotlin **23** · APK **23,635,914 B**.
+
 ### F7.2 — Second device run: JNA packaged as the desktop jar
 
 **`[HASIL-PERANGKAT]`** 2026-12-13: D-038's build no longer crashed on

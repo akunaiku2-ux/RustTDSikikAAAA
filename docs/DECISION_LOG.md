@@ -851,3 +851,61 @@ one Android dispatch in). Kotlin tests 19 → **23**, including four that assert
 
 **Still unproven:** that the app now loads the core on the user's phone.
 `[BELUM-DIVERIFIKASI]` until that device runs it.
+
+## D-040 · A diagnostics probe wrote the session it was measuring
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F7 · **Label:** `[HASIL-PERANGKAT]`
+
+**Context.** Second device run of the D-039 build. **Everything loaded** — the
+status line read `Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) ·
+native: loaded`, and all four self-tests passed on the phone:
+
+| Self-test | Device result |
+|---|---|
+| Sealed session storage | `sealed session round-trip: OK (Keystore key)` |
+| File encryption (TGCE) | `4 record(s), 200650 B sealed, 65552 B read for a 512 B range — range matches plaintext` |
+| Recovery bundle | `1 object(s) in bundle, 65536 B recovered — matches original` |
+| Range streaming (HTTP) | `video/mp4 · port 46283 · 307200 B plaintext · two ranges match (seek works)` |
+
+**The bug in that status line: `1 session(s)`.** No login had ever happened.
+
+**Root cause.** `tg_ffi::session::seal_round_trip` — the function behind the
+"Test encrypted session storage" button — built a `SessionVault` on the **real
+database path** the app passed it, and `store`d a
+`SessionSnapshot::from_default_session_data()` there. So pressing a diagnostics
+button wrote a session row for `local-default` that could never be opened as a
+real login (the probe's keys are discarded). It then reported "OK" because the
+round trip it performed on that row *did* work.
+
+**Why no test caught it.** The Rust test asserted exactly what the production
+code did — probe a path, then check a row appeared there. The test encoded the
+bug as the expected behaviour. No test asked *"does the count the UI shows
+change when nothing was logged in?"*, and on the JVM `CoreBridge.checkPhone`
+returns null without ever reaching this code.
+
+**Fix:**
+1. `seal_round_trip` writes to a **scratch database** next to the real one
+   (`vault-probe-<account>.<ms>.db`), always deletes it plus its `-wal`/`-shm`
+   siblings, and never touches the caller's path.
+2. Two new exports — `stored_account_ids` (ids only, sorted) and
+   `forget_session` (per account, no "purge all") — so a device that already ran
+   the broken build can remove the junk row without a factory reset. The
+   diagnostics screen lists rows and offers a removal button, one row at a time.
+3. Regression tests: *"a probe leaves no rows behind and no scratch files"*
+   (asserts the user's database **does not exist** afterwards, and the directory
+   is empty, twice in a row), and the round-trip test now asserts **zero rows**
+   in the caller's database before checking seal/unseal on a database of its own.
+4. `SessionStore::stored_account_ids` + its own test (sorted, delete one,
+   deleting a missing id is `false` and not an error).
+
+**Rule this adds:** *a diagnostic must not change the state it measures.* Any
+future self-test that writes has to prove, in a test, that it cleans up.
+
+**Verified:** run `49009304221` — Rust **301** tests (was 299), Kotlin **23**,
+APK 23,635,914 B, natives `libtg_ffi.so` + `libjnidispatch.so` + framework
+`libandroidx.graphics.path.so`.
+
+**Not done:** the login flow itself still stops after the code step — it says so
+honestly. **No network call to Telegram exists in this app**: `LoginScreen`
+calls only `checkPhone` / `checkLoginCode`, and no code path invokes
+`openSession`. A verification code arriving in Telegram therefore did not come
+from this build.
