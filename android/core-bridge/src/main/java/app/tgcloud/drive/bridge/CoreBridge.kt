@@ -231,6 +231,27 @@ object CoreBridge {
         }
     }
 
+    /**
+     * Start a loopback stream for a sealed file and return the handle.
+     *
+     * The URL inside the handle is what a player opens. Closing the handle stops
+     * the server; a caller that forgets leaks one port and one thread until the
+     * process ends, so the UI closes in `onStop`.
+     */
+    suspend fun openStream(
+        sealedPath: String,
+        displayName: String,
+        keys: List<app.tgcloud.drive.bridge.ffi.KeyInput>,
+    ): app.tgcloud.drive.bridge.ffi.StreamHandle? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`openStream`(sealedPath, displayName, keys)
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
+    }
+
     /** Invalidate the account key (logout); the stored row stays until purged. */
     fun resetAccountKey() {
         accountKey = "local-default"

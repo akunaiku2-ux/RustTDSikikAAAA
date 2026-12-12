@@ -78,6 +78,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     var cryptoBusy by remember { mutableStateOf(false) }
     var recoveryText by remember { mutableStateOf("") }
     var recoveryBusy by remember { mutableStateOf(false) }
+    var streamText by remember { mutableStateOf("") }
+    var streamBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
@@ -167,7 +169,98 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         if (recoveryText.isNotEmpty()) {
             Text(text = recoveryText, style = MaterialTheme.typography.bodySmall)
         }
+
+        // Seekable streaming: seal a file, serve it on 127.0.0.1 with a token,
+        // then fetch two different ranges over real HTTP and compare bytes.
+        // This is the code path an external player (VLC) will use.
+        Button(
+            enabled = !streamBusy,
+            onClick = {
+                streamBusy = true
+                streamText = ""
+                scope.launch {
+                    streamText = runStreamSelfTest()
+                    streamBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (streamBusy) "Streaming…" else "Test range streaming (HTTP)")
+        }
+
+        if (streamText.isNotEmpty()) {
+            Text(text = streamText, style = MaterialTheme.typography.bodySmall)
+        }
     }
+}
+
+/**
+ * End-to-end proof that an encrypted file can be *seeked* over HTTP.
+ *
+ * Seals 300 KB, starts the loopback server, then issues two range requests with
+ * a plain `HttpURLConnection` (no media player, so a failure is unambiguous)
+ * and compares the returned bytes with the original. Reports how many bytes the
+ * server had to read: that number is the whole point of the format.
+ */
+internal suspend fun runStreamSelfTest(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — streaming skipped"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(300 * 1024) { ((it * 7) % 251).toByte() }
+    val sealedPath = "$dir/stream.tgce"
+    try {
+        app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "stream.mp4", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        val handle = CoreBridge.openStream(
+            sealedPath = sealedPath,
+            displayName = "stream.mp4",
+            keys = listOf(KeyInput.Vault(sealKey)),
+        ) ?: return@withContext "stream failed to start (${CoreBridge.loadError})"
+        try {
+            val info = handle.info()
+            // `httpRange` takes a length, `copyOfRange` a half-open end; keep
+            // them consistent or the test fails for its own off-by-one.
+            val first = httpRange(info.url, 100_000, 511)
+            val second = httpRange(info.url, 0, 16)
+            val a = plain.copyOfRange(100_000, 100_000 + 511)
+            val b = plain.copyOfRange(0, 16)
+            val ok = first != null && second != null &&
+                first.contentEquals(a) && second.contentEquals(b)
+            "HTTP ${info.contentType} · port ${info.port} · " +
+                "${info.plaintextBytes} B plaintext · " +
+                if (ok) "two ranges match (seek works)" else "RANGE MISMATCH"
+        } finally {
+            handle.shutdown()
+        }
+    } catch (e: Exception) {
+        "Streaming self-test FAILED (${e.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+    }
+}
+
+/** Fetch `len` bytes at `offset` from a loopback URL, or null on any failure. */
+internal fun httpRange(url: String, offset: Long, len: Int): ByteArray? = try {
+    val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    connection.setRequestProperty("Range", "bytes=$offset-${offset + len - 1}")
+    connection.connectTimeout = 5000
+    connection.readTimeout = 5000
+    val code = connection.responseCode
+    if (code != 206) {
+        connection.disconnect()
+        null
+    } else {
+        val bytes = connection.inputStream.use { it.readBytes() }
+        connection.disconnect()
+        bytes
+    }
+} catch (e: Exception) {
+    null
 }
 
 /**
