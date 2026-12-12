@@ -656,3 +656,34 @@ run when it is unset (rather than inventing `/tmp`, which does not exist on
 Android). Writes go through a `.tgce-tmp` sibling and a rename, so a crash
 cannot leave a truncated blob under the real name — a truncated TGCE header
 still parses, which would otherwise be a subtle data-loss bug.
+
+## D-034 · Recovery bundles re-wrap slots; they are not key escrow
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F6
+
+**Decision:** a recovery bundle is a JSON file listing, per object, the
+object's slots plus one extra slot wrapped under a **bundle passphrase**. It
+never contains a content key in the clear, and the app has no server-side copy.
+
+**Why this shape:**
+* Re-using the slot machinery means recovery is the *same* code path as opening
+  a file. A bespoke "decrypt everything from a bundle" routine would be a
+  second implementation of the security-critical part, and the one thing we can
+  be sure of is that two implementations drift.
+* The `check` field is a keyed digest over the canonical object list. It lets a
+  wrong passphrase fail after one hash instead of after one Argon2 run per
+  object, which on a 10 000-file drive is the difference between "instant" and
+  "minutes".
+* Objects are sorted before the check is computed **and** before the file is
+  written. Without that, two exports of identical content could disagree with
+  their own `check` depending on discovery order. A test now pins it.
+
+**Consequences accepted:**
+* Anyone with the file *and* the passphrase can recover every listed object.
+  This is inherent to a portable recovery artifact and must be stated in the UI.
+  The app does not yet wrap the file with `KeystoreKeys.encryptLocal`; when it
+  does, the file alone is no longer enough on another device.
+* A bundle is a snapshot: files sealed after export are not covered. No
+  incremental-append design yet.
+* Recovering a key bypasses slot lookup (`open_range_with_key`), because the
+  recovered key is not a secret any slot accepts. That function is tested with
+  a wrong key too, so it is not a bypass of authentication.

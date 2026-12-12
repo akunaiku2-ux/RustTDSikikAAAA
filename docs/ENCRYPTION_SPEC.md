@@ -112,14 +112,49 @@ Two differences from the first draft of this document, both deliberate:
 | `core/tg-crypto/src/kdf.rs` | Argon2id, HKDF, name keystream |
 | `core/tg-crypto/src/slots.rs` | wrapping/unwrapping the content key |
 | `core/tg-crypto/src/object.rs` | `seal`, `open_range`, `open_all`, `DecryptCursor` |
+| `core/tg-crypto/src/recovery.rs` | bundle export / inspect / recover |
 | `core/tg-ffi/src/encryption.rs` | the Kotlin-facing calls (`encryptFile`, `decryptRangeToFile`, …) |
 | `android/core-bridge/.../KeystoreKeys.kt` | HMAC-derived 32-byte seal key inside the Keystore |
+
+## Recovery bundles (implemented)
+
+`core/tg-crypto/src/recovery.rs`, exposed as `exportRecoveryForFile` /
+`inspectRecoveryBundle` / `recoverFileWithBundle`.
+
+```json
+{ "format": "TGCE-recovery", "v": 1, "created_at_ms": …,
+  "objects": [ { "object_id": "<sha256 of header>", "slots": [ … ] } ],
+  "check": "<sha256 keyed with the bundle passphrase over the canonical list>" }
+```
+
+* **Not a key dump.** A bundle re-wraps each object's content key under the
+  bundle passphrase (Argon2id slot). Import is the same unwrap path as normal
+  opening — there is no second, weaker decryption route.
+* **Wrong passphrase fails before any file is touched** (`check` is verified
+  first), so a typo costs one hash, not one Argon2 run per object.
+* **Order-independent.** Objects are canonicalised before both the check and
+  the file are produced. A test caught this: without it, the same content
+  exported in a different discovery order produced a different `check`, so a
+  bundle could fail to verify against itself.
+* **Recovered keys bypass slot lookup.** `open_range_with_key` exists because
+  the freshly recovered content key is not accepted by any of the object's
+  slots; sending it back through `open_range` failed, which the end-to-end
+  recovery test caught before release.
+
+Evidence `[HASIL-CI]`: run 48940269297 — 8 `recovery` tests, 4 bridge tests
+including "recover a file after the original key is gone", plus an on-device
+drill (button "Test recovery bundle").
 
 ## Open questions this document does not answer
 
 * **Upload integration.** `encrypt_file` exists; the transfer path does not
   call it yet. Until it does, this document describes a container, not the
   product's storage.
+* **Bundle storage.** The bundle is a JSON string the UI hands back; *where*
+  the user keeps it (share sheet, SD card, printout) and whether it is
+  additionally wrapped with the local Keystore AES key is a UI decision that is
+  only partly made — `KeystoreKeys.encryptLocal` exists but the screen does not
+  call it yet.
 * **Keystore key rotation.** The alias is versioned (`…v1`); a real rotation
   story (re-wrap slots under a new device key) is unwritten.
 * **Auth-bound keys.** The seal key needs no user authentication today, which

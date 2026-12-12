@@ -212,17 +212,19 @@ Run **`48937422950` · 6/6 success** · commit `f5d1b80` · gates
 `gate-f6-crypto`.
 
 Measured `[HASIL-CI]`:
-- Rust tests **222** (from 183): `tg-crypto` **30** new, `tg-ffi` **25 → 34**
-  (+9 in the new `encryption` module), everything else unchanged.
-  183 + 30 + 9 = 222, which is the number `test-summary.log` reports.
-  Evidence: `logs-rust-check/test-summary.log`, published in run 48937422950 —
-  added in this phase because the report used to keep only the last 200 log
-  lines and per-crate counts were unverifiable.
-- Kotlin JVM tests **18** (from 14): `KeystoreContractTest` 4 new.
-  Evidence: `kotlin-test-summary.log` (JUnit XML parsed by
-  `ci/kotlin_test_summary.py`).
-- APK **23,979,779 B** (from 23,748,483; +231,296 B for chacha20poly1305,
-  aes-gcm, argon2, hkdf). Budget 40 MiB.
+- Rust tests **235** (from 183): `tg-crypto` **39** new, `tg-ffi` **25 → 38**
+  (+13 in the new `encryption` module). 183 + 39 + 13 = 235, which is what
+  `test-summary.log` reports in run 48940269297. That log was added in this
+  phase because the published report used to keep only the last 200 lines of
+  each job log, so per-crate counts were unverifiable.
+- Kotlin JVM tests **19** (from 14): `KeystoreContractTest` 5 new.
+  Evidence: `android-debug :: kotlin-test-summary.log` (JUnit XML parsed by
+  `ci/kotlin_test_summary.py`, also added in this phase).
+- APK **24,042,755 B** (from 23,748,483; +294,272 B for chacha20poly1305,
+  aes-gcm, argon2, hkdf and the new screen). Budget 40 MiB.
+- `tg-crypto` compile+test time: ~27 s in debug on the CI runner (Argon2 tests
+  are the bulk of it, which is why the slot tests use 8 MiB parameters instead
+  of 64 MiB).
 
 Landed `[HASIL-CI]`:
 1. **TGCE v1 container** (`core/tg-crypto`, D-031): `header_len u32` +
@@ -234,27 +236,40 @@ Landed `[HASIL-CI]`:
    with AES-256-GCM; slot = 89 bytes hex (`kind|params|salt|nonce|wrap|tag`).
    Vault slots use HKDF-SHA256, passphrase slots Argon2id (m=64 MiB, t=3, p=4).
    Any single-byte edit of a slot fails closed (89 positions tested).
-3. **Random access** (`object`): `seal`, `open_range`, `open_all`,
+3. **Recovery bundles** (`recovery`, exposed through the bridge): export slots
+   under a bundle passphrase, verify the passphrase before decryption, recover a
+   content key and prove it by decrypting. 8 tests, including an end-to-end
+   "original key is gone" case. Two real bugs were caught by these tests and
+   fixed: a check computed over unsorted objects, and a recovery path that
+   re-ran slot lookup with a key no slot accepts.
+4. **Random access** (`object`): `seal`, `open_range`, `open_all`,
    `DecryptCursor`. A 48-case proptest asserts a random `[a,b)` decrypts to the
    exact plaintext slice, and a 64 KiB cursor reassembles a 300 KB object
    (digest-verified). `cipher_len` reports the **exact** record window, not the
    reserved one, so a caller never fetches bytes past EOF.
-4. **Bridge surface** (`tg-ffi::encryption`): `encryptFile`, `encryptBytes`,
+5. **Bridge surface** (`tg-ffi::encryption`): `encryptFile`, `encryptBytes`,
    `decryptRangeToFile`, `decryptFileInfo`, `inspectSealed`, `decryptName`,
-   `fileSha256`. Paths, not buffers (D-033); writes are atomic
-   (`*.tgce-tmp` → rename); >256 MiB refused before allocating. 8 tests.
-5. **Android Keystore seal key** (`KeystoreKeys`, D-032): HMAC-SHA256 key inside
+   `fileSha256`, plus the three recovery calls. Paths, not buffers (D-033);
+   writes are atomic (`*.tgce-tmp` → rename); >256 MiB refused before
+   allocating. 13 tests.
+6. **Android Keystore seal key** (`KeystoreKeys`, D-032): HMAC-SHA256 key inside
    `AndroidKeyStore` → `HMAC(key, "tgcloud/session-seal/v1")` = the 32 bytes Rust
    expects. The hard-coded placeholder key is **gone** from `MainActivity`.
    JVM tests assert the no-Keystore path returns null (no fallback constant).
-6. **On-screen self-test**: "Test encrypted session storage" now uses the
-   Keystore key, and "Test file encryption (TGCE)" seals 200 KB, reads a
-   512-byte range back at offset 100,000 and compares bytes, showing record
-   count and how few ciphertext bytes were needed.
+7. **Three on-screen self-tests**, all real work, no mock: "Test encrypted
+   session storage" (Keystore key seals/opens the session row), "Test file
+   encryption (TGCE)" (200 KB sealed, 512-byte range read back at offset
+   100,000 and compared, showing record count and ciphertext bytes fetched),
+   and "Test recovery bundle" (seal → export → recover with the bundle
+   passphrase only → compare). Run 48940269297 6/6 green.
 
 **Not done in F6 (explicit):**
 - Upload/download still move **plaintext**. Wiring `encrypt_file` into the
   transfer path is F7; until then the app does not claim files are encrypted.
+- The recovery bundle is **not yet encrypted at rest** by the app: the Rust
+  bundle holds re-wrapped slots, but `KeystoreKeys.encryptLocal` is not called
+  by the screen. Anyone holding the file plus the bundle passphrase can recover
+  keys, which is the documented model — but the UI must say it.
 - **Argon2id known-answer vector is missing** — determinism and salt-binding
   are tested, interoperability with a reference implementation is not
   (`[BELUM-DIVERIFIKASI]`, `docs/ENCRYPTION_SPEC.md`).
