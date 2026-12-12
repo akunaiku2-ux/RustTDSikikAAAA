@@ -443,7 +443,6 @@ mod tests {
     use super::tests_support::{opts, TempDir};
     use super::*;
 
-
     fn vault_key() -> Vec<KeyInput> {
         vec![KeyInput::Vault {
             key: vec![0x5Au8; 32],
@@ -673,12 +672,8 @@ pub fn export_recovery_for_file(
     let header = tg_crypto::ObjectHeader::from_bytes(&header_bytes)?;
     let content_key = open_with_any(&material, |m| tg_crypto::open_content_key(&header, m))?;
     let object_id = header_hash_hex(&header_bytes);
-    let entry = tg_crypto::export_object(
-        &object_id,
-        &content_key,
-        &header.slots,
-        &bundle_passphrase,
-    )?;
+    let entry =
+        tg_crypto::export_object(&object_id, &content_key, &header.slots, &bundle_passphrase)?;
     let bundle = tg_crypto::build_recovery_bundle(vec![entry], &bundle_passphrase, now_ms)?;
     Ok(bundle.to_json()?)
 }
@@ -746,7 +741,9 @@ mod recovery_tests {
     fn a_bundle_recovers_a_file_after_the_original_key_is_gone() {
         let dir = TempDir::new("bundle");
         let plain = b"important bytes".repeat(5_000); // 75 000 bytes
-        let original = vec![KeyInput::Vault { key: vec![0x77u8; 32] }];
+        let original = vec![KeyInput::Vault {
+            key: vec![0x77u8; 32],
+        }];
         encrypt_bytes(
             plain.clone(),
             dir.path("doc.tgce"),
@@ -789,8 +786,16 @@ mod recovery_tests {
     #[test]
     fn a_wrong_bundle_passphrase_is_refused_with_a_clear_reason() {
         let dir = TempDir::new("bundle-wrong");
-        let keys = vec![KeyInput::Vault { key: vec![0x11u8; 32] }];
-        encrypt_bytes(b"x".repeat(1000), dir.path("a.tgce"), keys.clone(), opts("a")).unwrap();
+        let keys = vec![KeyInput::Vault {
+            key: vec![0x11u8; 32],
+        }];
+        encrypt_bytes(
+            b"x".repeat(1000),
+            dir.path("a.tgce"),
+            keys.clone(),
+            opts("a"),
+        )
+        .unwrap();
         let json =
             export_recovery_for_file(dir.path("a.tgce"), keys, "right passphrase ok".into(), 1)
                 .unwrap();
@@ -810,11 +815,23 @@ mod recovery_tests {
     #[test]
     fn a_bundle_for_another_object_does_not_unlock_this_one() {
         let dir = TempDir::new("bundle-other");
-        let keys = vec![KeyInput::Vault { key: vec![0x22u8; 32] }];
-        encrypt_bytes(b"first".to_vec(), dir.path("one.tgce"), keys.clone(), opts("one"))
-            .unwrap();
-        encrypt_bytes(b"second".to_vec(), dir.path("two.tgce"), keys.clone(), opts("two"))
-            .unwrap();
+        let keys = vec![KeyInput::Vault {
+            key: vec![0x22u8; 32],
+        }];
+        encrypt_bytes(
+            b"first".to_vec(),
+            dir.path("one.tgce"),
+            keys.clone(),
+            opts("one"),
+        )
+        .unwrap();
+        encrypt_bytes(
+            b"second".to_vec(),
+            dir.path("two.tgce"),
+            keys.clone(),
+            opts("two"),
+        )
+        .unwrap();
         let json = export_recovery_for_file(
             dir.path("one.tgce"),
             keys,
@@ -828,7 +845,9 @@ mod recovery_tests {
             "bundle passphrase here".into(),
             dir.path("out"),
         ) {
-            Err(BridgeError::Storage { reason }) => assert!(reason.contains("no slots"), "{reason}"),
+            Err(BridgeError::Storage { reason }) => {
+                assert!(reason.contains("no slots"), "{reason}")
+            }
             other => panic!("expected NotFound-as-Storage, got {other:?}"),
         }
     }
