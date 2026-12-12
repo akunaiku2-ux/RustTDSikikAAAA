@@ -6,6 +6,7 @@ members = [
     "tg-telegram",
     "tg-botpool",
     "tg-chunk",
+    "tg-crypto",
     "tg-transfer",
     "tg-index",
     "tg-sync",
@@ -36,6 +37,7 @@ sha2 = "0.10"
 base64 = "0.22"
 rand = "0.9"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["alloc"] }
 argon2 = "0.5"
 hkdf = "0.12"
 hmac = "0.12"
