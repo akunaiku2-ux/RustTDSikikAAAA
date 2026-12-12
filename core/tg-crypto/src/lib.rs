@@ -64,6 +64,10 @@ pub use object::{
     open_all, open_content_key, open_header, open_name, open_range, seal, split_blob,
     DecryptCursor, RangeRead, SealRequest, SealedObject,
 };
+pub use recovery::{
+    build as build_recovery_bundle, export_object, recover as recover_object, RecoveryBundle,
+    BUNDLE_FORMAT, BUNDLE_VERSION,
+};
 pub use slots::{
     unwrap_content_key, wrap_content_key, KeyMaterial, SlotKind, WrappedSlot, WRAPPED_SLOT_LEN,
 };
