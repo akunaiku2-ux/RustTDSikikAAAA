@@ -356,6 +356,15 @@ jobs:
             :app:assembleDebug :app:lintDebug :app:testDebugUnitTest \
             2>&1 | tee "${CI_LOG_DIR}/gradle.log"
 
+      # Kotlin test count as evidence, not just "BUILD SUCCESSFUL".
+      - name: Kotlin test count summary
+        if: always()
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/ci/kotlin_test_summary.py" \
+            "$GITHUB_WORKSPACE/android/app/build/test-results/testDebugUnitTest/*.xml" \
+            | tee "${CI_LOG_DIR}/kotlin-test-summary.log"
+
       - name: Locate APK
         id: apk
         run: |
