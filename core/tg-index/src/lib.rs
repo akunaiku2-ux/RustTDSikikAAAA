@@ -42,8 +42,8 @@ mod tests {
         let (mut ca, mut cb) = (clock_a, clock_b);
         let file = FileId::from_bytes([1; 16]);
 
-        let mut log = Vec::new();
-        log.push(
+        // Both devices rename concurrently; B moves while A tags.
+        let log = vec![
             Op::create(
                 ca.tick().unwrap(),
                 file,
@@ -52,13 +52,11 @@ mod tests {
                 "application/pdf",
             )
             .unwrap(),
-        );
-        // Both devices rename concurrently.
-        log.push(Op::rename(cb.tick().unwrap(), file, "laporan.pdf").unwrap());
-        log.push(Op::rename(ca.tick().unwrap(), file, "report-final.pdf").unwrap());
-        // Device B moves it; A tags it. Different fields: both survive.
-        log.push(Op::move_to(cb.tick().unwrap(), file, "docs").unwrap());
-        log.push(Op::tag(ca.tick().unwrap(), file, &["important"]).unwrap());
+            Op::rename(cb.tick().unwrap(), file, "laporan.pdf").unwrap(),
+            Op::rename(ca.tick().unwrap(), file, "report-final.pdf").unwrap(),
+            Op::move_to(cb.tick().unwrap(), file, "docs").unwrap(),
+            Op::tag(ca.tick().unwrap(), file, &["important"]).unwrap(),
+        ];
 
         let mut a = IndexState::new();
         let mut b = IndexState::new();

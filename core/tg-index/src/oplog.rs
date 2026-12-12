@@ -591,14 +591,15 @@ mod tests {
     #[test]
     fn replay_of_any_shuffled_order_converges() {
         // Build a mixed op set from three devices, then replay in many orders.
-        let mut ops = Vec::new();
-        ops.push(Op::create(stamp(1, 0, 1), fid(9), "a", "root", "t").unwrap());
-        ops.push(Op::rename(stamp(2, 0, 1), fid(9), "b").unwrap());
-        ops.push(Op::move_to(stamp(2, 0, 2), fid(9), "dir").unwrap());
-        ops.push(Op::tag(stamp(3, 0, 3), fid(9), &["x", "y"]).unwrap());
-        ops.push(Op::rename(stamp(4, 0, 2), fid(9), "c").unwrap());
-        ops.push(Op::delete(stamp(5, 0, 3), fid(9)).unwrap());
-        ops.push(Op::create(stamp(1, 1, 2), fid(10), "other", "root", "t").unwrap());
+        let ops = vec![
+            Op::create(stamp(1, 0, 1), fid(9), "a", "root", "t").unwrap(),
+            Op::rename(stamp(2, 0, 1), fid(9), "b").unwrap(),
+            Op::move_to(stamp(2, 0, 2), fid(9), "dir").unwrap(),
+            Op::tag(stamp(3, 0, 3), fid(9), &["x", "y"]).unwrap(),
+            Op::rename(stamp(4, 0, 2), fid(9), "c").unwrap(),
+            Op::delete(stamp(5, 0, 3), fid(9)).unwrap(),
+            Op::create(stamp(1, 1, 2), fid(10), "other", "root", "t").unwrap(),
+        ];
 
         let mut reference: Option<BTreeMap<FileId, FileEntry>> = None;
         let mut rng = seed();
@@ -753,7 +754,7 @@ mod tests {
         let mut ms = 0u64;
         for _ in 0..120 {
             rng = next_seed(rng);
-            ms += (rng % 3) as u64;
+            ms += rng % 3;
             let device = rng % 3 + 1;
             let file = files[(rng >> 8) as usize % files.len()];
             let h = stamp(ms, (rng % 5) as u16, device);

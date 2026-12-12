@@ -42,7 +42,10 @@ pub struct Hlc {
 impl Hlc {
     /// Construct, rejecting out-of-range input instead of wrapping.
     pub fn new(ms: u64, counter: u16, device: u64) -> Option<Self> {
-        (ms <= MAX_MS).then_some(Self {
+        if ms > MAX_MS {
+            return None;
+        }
+        Some(Self {
             ms,
             counter,
             device,
