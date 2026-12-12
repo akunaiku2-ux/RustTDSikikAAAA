@@ -88,6 +88,19 @@ jobs:
             echo "::warning title=rust-check/fmt::Formatting drift — auto-fix committed by bootstrap-locks in this run"
           fi
 
+      - name: Lockfile coverage (visible, not silent)
+        working-directory: core
+        run: |
+          echo "committed Cargo.lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages"
+          echo "grammers packages in committed lock: $(grep -c 'name = "grammers' Cargo.lock || true)"
+          for pkg in tg-spike tg-telegram tg-transfer; do
+            if grep -q "^name = \"$pkg\"" Cargo.lock; then
+              echo "lock contains workspace crate: $pkg"
+            else
+              echo "::warning title=Cargo.lock incomplete::workspace crate $pkg is missing from the committed lock (env resolves it, the lock does not record it)"
+            fi
+          done
+
       - name: Ensure lockfile matches manifests
         working-directory: core
         run: |
