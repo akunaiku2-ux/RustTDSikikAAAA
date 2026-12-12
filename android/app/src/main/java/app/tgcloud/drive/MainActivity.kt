@@ -1,6 +1,8 @@
 package app.tgcloud.drive
 
 import android.os.Bundle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,12 +21,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tgcloud.drive.bridge.CoreBridge
+import app.tgcloud.drive.bridge.KeystoreKeys
 import app.tgcloud.drive.bridge.ffi.CoreStatus
+import app.tgcloud.drive.bridge.ffi.KeyInput
+import app.tgcloud.drive.bridge.ffi.SealOptions
+import app.tgcloud.drive.bridge.ffi.SealedInfo
 import app.tgcloud.drive.bridge.ffi.SessionKeys
 import app.tgcloud.drive.ui.LoginScreen
 import app.tgcloud.drive.ui.TgCloudTheme
@@ -66,6 +74,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     var probed by remember { mutableStateOf(false) }
     var vaultText by remember { mutableStateOf("") }
     var vaultBusy by remember { mutableStateOf(false) }
+    var cryptoText by remember { mutableStateOf("") }
+    var cryptoBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
@@ -90,32 +100,19 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelLarge
         )
 
-        // Device probe for the sealed-session path. The key is generated here
-        // on purpose: this button proves the Rust vault round trip works on
-        // the device's own storage. It is NOT the production key path, which
-        // must supply a Keystore-unwrapped key (docs/ENCRYPTION_SPEC.md).
+        // F6 device probe: the seal key now comes from the Android Keystore,
+        // never from a constant. If the Keystore is unusable the button says so
+        // — there is deliberately no fallback key.
+        val scope = rememberCoroutineScope()
         Button(
             enabled = !vaultBusy,
             onClick = {
                 vaultBusy = true
                 vaultText = ""
-                val path = CoreBridge.databasePathOrEmpty()
-                val keys = SessionKeys(
-                    apiId = 1,
-                    apiHash = "device-probe-not-a-real-hash",
-                    sealKey = ByteArray(32) { (it * 7 + 3).toByte() },
-                )
-                val ok = app.tgcloud.drive.bridge.ffi.`sealRoundTrip`(
-                    path,
-                    keys,
-                    "vault-probe",
-                )
-                vaultText = if (ok) {
-                    "sealed session round-trip: OK"
-                } else {
-                    "sealed session round-trip: FAILED"
+                scope.launch {
+                    vaultText = runVaultProbe()
+                    vaultBusy = false
                 }
-                vaultBusy = false
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -125,6 +122,94 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         if (vaultText.isNotEmpty()) {
             Text(text = vaultText, style = MaterialTheme.typography.bodySmall)
         }
+
+        // Round-trip a real file through TGCE using the Keystore key: seal a
+        // generated buffer, read a range back, compare. This is the smallest
+        // end-to-end proof that encryption works on *this* device.
+        Button(
+            enabled = !cryptoBusy,
+            onClick = {
+                cryptoBusy = true
+                cryptoText = ""
+                scope.launch {
+                    cryptoText = runCryptoSelfTest()
+                    cryptoBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (cryptoBusy) "Encrypting…" else "Test file encryption (TGCE)")
+        }
+
+        if (cryptoText.isNotEmpty()) {
+            Text(text = cryptoText, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/**
+ * Seal → unseal the session row with a Keystore-derived key.
+ *
+ * Returns a sentence, never throws: this runs on a button press and must not
+ * take the app down on a device whose Keystore is missing.
+ */
+internal suspend fun runVaultProbe(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — refusing to store a session"
+    val path = CoreBridge.databasePathOrEmpty()
+    if (path.isEmpty()) {
+        return@withContext "No database path — core not initialised"
+    }
+    val keys = SessionKeys(
+        apiId = 1,
+        apiHash = "keystore-probe", // not a credential; the call never touches the network
+        sealKey = sealKey,
+    )
+    val ok = try {
+        app.tgcloud.drive.bridge.ffi.`sealRoundTrip`(path, keys, "vault-probe")
+    } catch (e: Exception) {
+        return@withContext "sealed session round-trip: FAILED (${e.message})"
+    }
+    if (ok) "sealed session round-trip: OK (Keystore key)" else "sealed session round-trip: FAILED"
+}
+
+/**
+ * Seal a small buffer with the Keystore key, read a sub-range back, and report
+ * whether the bytes match. Uses the app cache dir so nothing lands in files.
+ */
+internal suspend fun runCryptoSelfTest(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — encryption disabled"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(200_000) { (it % 251).toByte() }
+    val sealedPath = "$dir/self-test.tgce"
+    val outPath = "$dir/self-test.range"
+    try {
+        val info: SealedInfo = app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "self-test.bin", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        val read = app.tgcloud.drive.bridge.ffi.`decryptRangeToFile`(
+            sealedPath,
+            100_000uL,
+            512uL,
+            listOf(KeyInput.Vault(sealKey)),
+            outPath,
+        )
+        val got = java.io.File(outPath).readBytes()
+        val expected = plain.copyOfRange(100_000, 100_512)
+        val same = got.contentEquals(expected)
+        "TGCE: ${info.records} record(s), ${info.totalBytes} B sealed, " +
+            "${read.cipherLen} B read for a 512 B range — " +
+            if (same) "range matches plaintext" else "RANGE MISMATCH"
+    } catch (e: Exception) {
+        "TGCE self-test: FAILED (${e.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+        runCatching { java.io.File(outPath).delete() }
     }
 }
 

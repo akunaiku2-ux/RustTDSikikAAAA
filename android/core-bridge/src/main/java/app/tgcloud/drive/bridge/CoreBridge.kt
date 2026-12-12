@@ -50,11 +50,24 @@ object CoreBridge {
     @Volatile
     private var databasePath: String? = null
 
+    /**
+     * Cache directory for scratch files (encryption self-test, partial parts).
+     *
+     * Null until [initialize]; the UI treats null as "cannot run that test"
+     * rather than inventing `/tmp`, which does not exist on Android.
+     */
+    @Volatile
+    private var cacheDirPath: String? = null
+
     /** Point the core at the app's database (call from Application/Activity). */
     fun initialize(context: Context) {
         databasePath = File(context.filesDir, "tgcloud.db").absolutePath
+        cacheDirPath = context.cacheDir.absolutePath
         loadNative()
     }
+
+    /** Scratch directory, or null when [initialize] has not run. */
+    fun cacheDirOrNull(): String? = cacheDirPath
 
     /**
      * The database path the core was given, or empty when [initialize] has not
@@ -165,6 +178,59 @@ object CoreBridge {
     /** Invalidate the account key (logout); the stored row stays until purged. */
     fun resetAccountKey() {
         accountKey = "local-default"
+    }
+
+    /**
+     * Seal a byte buffer into `outPath` with the given keys.
+     *
+     * Synchronous work happens in Rust; this switches to [Dispatchers.IO] so a
+     * 100 MB buffer does not stall the frame pump.
+     */
+    suspend fun encryptBytes(
+        plaintext: ByteArray,
+        outPath: String,
+        keys: List<app.tgcloud.drive.bridge.ffi.KeyInput>,
+        options: app.tgcloud.drive.bridge.ffi.SealOptions,
+    ): app.tgcloud.drive.bridge.ffi.SealedInfo? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`encryptBytes`(plaintext, outPath, keys, options)
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
+    }
+
+    /** Public header facts of a sealed file; needs no key. */
+    suspend fun inspectSealed(
+        sealedPath: String,
+    ): app.tgcloud.drive.bridge.ffi.HeaderSummary? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`inspectSealed`(sealedPath)
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
+    }
+
+    /** Decrypt `[offset, offset+len)` into `outPath`; returns bytes written. */
+    suspend fun decryptRangeToFile(
+        sealedPath: String,
+        offset: ULong,
+        length: ULong,
+        keys: List<app.tgcloud.drive.bridge.ffi.KeyInput>,
+        outPath: String,
+    ): app.tgcloud.drive.bridge.ffi.RangeResult? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`decryptRangeToFile`(
+                sealedPath, offset, length, keys, outPath,
+            )
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
     }
 
     /** Validate a login code locally, before any network round trip. */
