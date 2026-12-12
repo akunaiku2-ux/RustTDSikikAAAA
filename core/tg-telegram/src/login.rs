@@ -182,9 +182,13 @@ pub struct LoginSession {
     password_token: Option<grammers_client::client::PasswordToken>,
 }
 
+/// What must survive between "code sent" and "code submitted".
+///
+/// The phone number is deliberately **not** kept: grammers' `LoginToken`
+/// already carries it, and duplicating it here would add a second copy of user
+/// data with no reader.
 struct PendingLogin {
     token: grammers_client::client::LoginToken,
-    phone: String,
 }
 
 impl LoginSession {
@@ -221,7 +225,7 @@ impl LoginSession {
         self.password_token = None;
         match self.client.request_login_code(&phone, api_hash).await {
             Ok(token) => {
-                self.pending = Some(PendingLogin { token, phone });
+                self.pending = Some(PendingLogin { token });
                 Ok(())
             }
             Err(e) => Err(invocation_failure(&e)),
