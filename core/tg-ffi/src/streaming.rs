@@ -18,8 +18,6 @@ use crate::encryption::{open_with_any, to_material, KeyInput};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tg_core_types::CoreError;
-use uniffi::export;
 
 /// What the player needs to know before it starts fetching.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -43,6 +41,10 @@ pub struct StreamHandle {
     /// Kept so `shutdown` can abort the serving task. `Option` inside a
     /// `Mutex` because `shutdown` takes `&self` (UniFFI objects are shared).
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The runtime the task runs on. Held, not read: dropping it while the
+    /// task is alive would abort every in-flight connection. `shutdown` closes
+    /// the server first, then this is released with the handle.
+    #[allow(dead_code)]
     runtime: Arc<tokio::runtime::Runtime>,
 }
 
@@ -149,11 +151,19 @@ pub fn open_stream(
     }))
 }
 
-// `CoreError` already converts through `encryption`'s impl; this keeps the
-// import honest if that impl ever moves.
-#[allow(dead_code)]
-fn core_error_is_mapped(e: CoreError) -> BridgeError {
-    e.into()
+/// Name of a `BridgeError` variant, for test messages.
+///
+/// UniFFI objects have no `Debug` (a known trap in this project), and the error
+/// enum is fine to match but noisy to print; a variant name is what a failing
+/// assertion actually needs.
+#[cfg(test)]
+fn variant_name(error: &BridgeError) -> &'static str {
+    match error {
+        BridgeError::InvalidArgument { .. } => "InvalidArgument",
+        BridgeError::InvalidConfiguration { .. } => "InvalidConfiguration",
+        BridgeError::SessionUnreadable { .. } => "SessionUnreadable",
+        BridgeError::Storage { .. } => "Storage",
+    }
 }
 
 #[cfg(test)]
@@ -221,7 +231,7 @@ mod tests {
             Err(BridgeError::SessionUnreadable { reason }) => {
                 assert!(reason.contains("integrity"), "{reason}")
             }
-            Err(e) => panic!("expected SessionUnreadable, got {e:?}"),
+            Err(e) => panic!("expected SessionUnreadable, got variant {}", variant_name(&e)),
             Ok(_) => panic!("a wrong key must not start a server"),
         }
     }
@@ -234,7 +244,7 @@ mod tests {
             vec![KeyInput::Vault { key: vec![1u8; 32] }],
         ) {
             Err(BridgeError::Storage { reason }) => assert!(reason.contains("here.tgce")),
-            Err(e) => panic!("expected Storage, got {e:?}"),
+            Err(e) => panic!("expected Storage, got variant {}", variant_name(&e)),
             Ok(_) => panic!("must not start"),
         }
     }
@@ -250,7 +260,8 @@ mod tests {
             Err(BridgeError::InvalidArgument { reason }) => {
                 assert!(reason.contains("display_name"))
             }
-            other => panic!("expected InvalidArgument, got {other:?}"),
+            Err(e) => panic!("expected InvalidArgument, got variant {}", variant_name(&e)),
+            Ok(_) => panic!("must not start"),
         }
     }
 
