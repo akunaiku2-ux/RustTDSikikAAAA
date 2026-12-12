@@ -445,9 +445,6 @@ mod tests {
         /// Every (name, size) it was asked to upload, in order.
         calls: Mutex<Vec<(String, u64)>>,
         uploads: AtomicU64,
-        /// When set, the Nth call (1-based) fails instead of succeeding.
-        fail_on_call: AtomicU64,
-        fail_with: Mutex<Option<TgError>>,
     }
 
     impl FakeWire {
@@ -456,8 +453,6 @@ mod tests {
                 script: Mutex::new(Vec::new()),
                 calls: Mutex::new(Vec::new()),
                 uploads: AtomicU64::new(0),
-                fail_on_call: AtomicU64::new(0),
-                fail_with: Mutex::new(None),
             }
         }
 
@@ -465,12 +460,6 @@ mod tests {
             let w = Self::new();
             *w.script.lock().unwrap() = errors;
             w
-        }
-
-        fn fail_at(mut self, call: u64, err: TgError) -> Self {
-            self.fail_on_call = AtomicU64::new(call);
-            *self.fail_with.lock().unwrap() = Some(err);
-            self
         }
 
         fn call_count(&self) -> usize {
@@ -493,12 +482,6 @@ mod tests {
                     return Err(err);
                 }
                 let n = self.uploads.fetch_add(1, Ordering::Relaxed) + 1;
-                let fail_on = self.fail_on_call.load(Ordering::Relaxed);
-                if fail_on > 0 && n >= fail_on {
-                    if let Some(err) = self.fail_with.lock().unwrap().clone() {
-                        return Err(err);
-                    }
-                }
                 Ok(tg_telegram::DocumentRef {
                     channel: part.channel,
                     message: MessageId(n as i64),
@@ -676,7 +659,7 @@ mod tests {
     #[tokio::test]
     async fn a_flood_wait_without_a_number_still_waits_at_least_one_second() {
         let dir = TempDir::new("flood2");
-        let path = dir.file("f.bin", &vec![1u8; 100]);
+        let path = dir.file("f.bin", &[1u8; 100]);
         let mut m = plan_upload("f.bin", &path, 100).unwrap();
         let wire = FakeWire::with_errors(vec![err(ErrorKind::RateLimit, "slow down", None)]);
         let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
