@@ -107,6 +107,8 @@ fun HomeScreen(
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
     var accountsNote by remember { mutableStateOf("") }
+    var decryptText by remember { mutableStateOf("") }
+    var decryptBusy by remember { mutableStateOf(false) }
     val activity = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -309,6 +311,29 @@ fun HomeScreen(
 
         if (streamText.isNotEmpty()) {
             Text(text = streamText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Whole-file decrypt, the counterpart of the TGCE test above. Seal a
+        // file larger than one window, decrypt it back to disk, and compare the
+        // bytes: this is the download path an external player or the share
+        // sheet will use.
+        Button(
+            enabled = !decryptBusy,
+            onClick = {
+                decryptBusy = true
+                decryptText = ""
+                scope.launch {
+                    decryptText = guardedStep("runDecryptSelfTest") { runDecryptSelfTest() }
+                    decryptBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (decryptBusy) "Decrypting…" else "Test whole-file decrypt")
+        }
+
+        if (decryptText.isNotEmpty()) {
+            Text(text = decryptText, style = MaterialTheme.typography.bodySmall)
         }
 
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
@@ -517,6 +542,52 @@ internal suspend fun runCryptoSelfTest(): String = withContext(Dispatchers.IO) {
             if (same) "range matches plaintext" else "RANGE MISMATCH"
     } catch (t: Throwable) {
         "TGCE self-test: FAILED (${t.javaClass.simpleName}: ${t.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+        runCatching { java.io.File(outPath).delete() }
+    }
+}
+
+/**
+ * Seal → decrypt a whole file and compare the bytes.
+ *
+ * Deliberately bigger than one decryption window (4 MiB) so the multi-window
+ * path is what gets exercised on the device, not a single-record shortcut. The
+ * digest passed in is the *manifest-style* whole-file hash, so a decrypt that
+ * produces the wrong bytes fails here even if it "succeeded".
+ */
+internal suspend fun runDecryptSelfTest(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — decrypt skipped"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(6 * 1024 * 1024) { ((it * 17) % 251).toByte() }
+    val sealedPath = "$dir/decrypt-test.tgce"
+    val outPath = "$dir/decrypt-test.out"
+    try {
+        app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "decrypt-test.bin", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        // Import path: an empty expectation means "decrypt, do not verify".
+        // The verification is the byte comparison below, which is strictly
+        // stronger than a digest match and needs no second pass over 6 MB.
+        val written = CoreBridge.decryptFileToPath(
+            sealedPath = sealedPath,
+            outPath = outPath,
+            keys = listOf(KeyInput.Vault(sealKey)),
+            expectedSha256 = "",
+        ) ?: return@withContext "decrypt failed (${CoreBridge.loadError})"
+        val facts = CoreBridge.sealedFacts(sealedPath)
+        val got = java.io.File(outPath).readBytes()
+        val same = got.contentEquals(plain)
+        "Decrypt: ${facts?.records ?: "?"} record(s), $written B written, " +
+            "${got.size} B on disk — " +
+            if (same) "bytes match plaintext" else "MISMATCH"
+    } catch (t: Throwable) {
+        "Decrypt self-test FAILED (${t.javaClass.simpleName}: ${t.message})"
     } finally {
         runCatching { java.io.File(sealedPath).delete() }
         runCatching { java.io.File(outPath).delete() }

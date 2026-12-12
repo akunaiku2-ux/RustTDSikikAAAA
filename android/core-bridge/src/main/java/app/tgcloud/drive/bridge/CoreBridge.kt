@@ -372,6 +372,44 @@ object CoreBridge {
     }
 
     /**
+     * Decrypt a whole sealed file to `outPath`, streaming.
+     *
+     * The Rust side closes records one window at a time, so this works on a
+     * file far larger than the heap. `expectedSha256` may be empty to skip the
+     * whole-file check; when given, a mismatch deletes the output rather than
+     * leaving a plausible-looking wrong file.
+     */
+    suspend fun decryptFileToPath(
+        sealedPath: String,
+        outPath: String,
+        keys: List<app.tgcloud.drive.bridge.ffi.KeyInput>,
+        expectedSha256: String,
+    ): ULong? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`decryptFileToPath`(
+                sealedPath, outPath, keys, expectedSha256,
+            )
+        } catch (t: Throwable) {
+            recordFailure("decryptFileToPath", t)
+            null
+        }
+    }
+
+    /** Size/structure of a sealed file; needs no key. */
+    suspend fun sealedFacts(
+        sealedPath: String,
+    ): app.tgcloud.drive.bridge.ffi.SealedFileFacts? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`sealedFacts`(sealedPath)
+        } catch (t: Throwable) {
+            recordFailure("sealedFacts", t)
+            null
+        }
+    }
+
+    /**
      * Account ids that currently have a stored session. Ids only — never a
      * phone number, never session bytes.
      *
