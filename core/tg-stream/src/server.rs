@@ -683,15 +683,14 @@ mod tests {
     async fn the_async_responder_serves_a_range_over_a_duplex_pipe() {
         let (_dir, file, plain) = fixture(200 * 1024, 64 * 1024);
         let token = SessionToken::generate();
-        let response = run_over_duplex(
-            request(&token, Some("bytes=70000-70099")),
-            file,
-            token,
-        )
-        .await;
+        let response =
+            run_over_duplex(request(&token, Some("bytes=70000-70099")), file, token).await;
         let text = String::from_utf8_lossy(&response).to_string();
         assert!(text.starts_with("HTTP/1.1 206 Partial Content"), "{text}");
-        assert!(text.contains("Content-Range: bytes 70000-70099/204800"), "{text}");
+        assert!(
+            text.contains("Content-Range: bytes 70000-70099/204800"),
+            "{text}"
+        );
         let body_start = response
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
