@@ -230,6 +230,72 @@ pub fn decrypt_range_to_file(
     })
 }
 
+/// Facts about a sealed file that need **no key** (public header).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SealedFileFacts {
+    pub plaintext_bytes: u64,
+    pub sealed_bytes: u64,
+    pub records: u64,
+    pub chunk_size: u64,
+    pub header_len: u64,
+}
+
+/// Read the size/structure of a sealed file without a key.
+#[uniffi::export]
+pub fn sealed_facts(sealed_path: String) -> Result<SealedFileFacts, BridgeError> {
+    let info = tg_crypto::decrypt_file::sealed_file_info(&sealed_path)?;
+    Ok(SealedFileFacts {
+        plaintext_bytes: info.plaintext_bytes,
+        sealed_bytes: info.sealed_bytes,
+        records: info.records,
+        chunk_size: info.chunk_size,
+        header_len: info.header_len,
+    })
+}
+
+/// Decrypt a **whole** sealed file to `out_path`, streaming window by window.
+///
+/// This is the counterpart of [`encrypt_file`] and the only whole-file decrypt
+/// that does not load the object into memory: the previous in-memory path had a
+/// hard 256 MiB cap, so a large file could be uploaded but never opened.
+///
+/// When `expected_sha256` is non-empty, the plaintext is hashed while it is
+/// written and the output is **deleted** if it does not match - a file that
+/// decrypts but is the wrong file must not survive as a finished download.
+///
+/// Returns the number of plaintext bytes written.
+#[uniffi::export]
+pub fn decrypt_file_to_path(
+    sealed_path: String,
+    out_path: String,
+    keys: Vec<KeyInput>,
+    expected_sha256: String,
+) -> Result<u64, BridgeError> {
+    let material = to_material(&keys)?;
+    // Resolve the content key from the stored header, exactly as the streaming
+    // server does: the vault key opens a slot, it is not the content key
+    // (D-031).
+    let mut file = std::fs::File::open(&sealed_path).map_err(|e| storage(&sealed_path, e))?;
+    let opened = tg_crypto::seek::read_header(&mut file)?;
+    drop(file);
+    let content_key = open_with_any(&material, |m| {
+        tg_crypto::open_content_key(&opened.header, m)
+    })?;
+    let expected = if expected_sha256.trim().is_empty() {
+        None
+    } else {
+        Some(expected_sha256.trim())
+    };
+    let written = tg_crypto::decrypt_file::decrypt_file_streaming_verified(
+        &sealed_path,
+        &out_path,
+        &content_key,
+        tg_crypto::decrypt_file::DEFAULT_WINDOW_BYTES,
+        expected,
+    )?;
+    Ok(written)
+}
+
 /// Decrypt a whole object and return the plaintext name, verifying the digest.
 #[uniffi::export]
 pub fn decrypt_file_info(sealed_path: String, keys: Vec<KeyInput>) -> Result<String, BridgeError> {
