@@ -104,12 +104,17 @@ fun HomeScreen(
     var streamText by remember { mutableStateOf("") }
     var streamBusy by remember { mutableStateOf(false) }
     var lastCrash by remember { mutableStateOf<String?>(null) }
+    var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var accountsBusy by remember { mutableStateOf(false) }
+    var accountsNote by remember { mutableStateOf("") }
     val activity = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
         probed = true
         lastCrash = CrashLog.readOrNull(activity)
+        accountIds = CoreBridge.storedAccountIds()
     }
 
     Column(
@@ -182,10 +187,46 @@ fun HomeScreen(
             }
         }
 
+        // D-040 cleanup. An old build's diagnostics probe stored a session row
+        // for an account that never logged in; this lists the ids that actually
+        // have rows and lets each one be removed. Ids only — no phone numbers.
+        if (accountIds.isNotEmpty()) {
+            Text(
+                text = "Stored session rows: ${accountIds.joinToString(", ")}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = "A row from the old self-test bug is not a real login and can be removed.",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Button(
+                enabled = !accountsBusy,
+                onClick = {
+                    accountsBusy = true
+                    accountsNote = ""
+                    scope.launch {
+                        val removed = accountIds.filter { CoreBridge.forgetSession(it) }
+                        accountIds = CoreBridge.storedAccountIds()
+                        accountsNote = if (removed.isEmpty()) {
+                            "Nothing removed."
+                        } else {
+                            "Removed ${removed.size} row(s)."
+                        }
+                        accountsBusy = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (accountsBusy) "Removing…" else "Remove stored session rows")
+            }
+        }
+        if (accountsNote.isNotEmpty()) {
+            Text(text = accountsNote, style = MaterialTheme.typography.bodySmall)
+        }
+
         // F6 device probe: the seal key now comes from the Android Keystore,
         // never from a constant. If the Keystore is unusable the button says so
         // — there is deliberately no fallback key.
-        val scope = rememberCoroutineScope()
         Button(
             enabled = !vaultBusy,
             onClick = {

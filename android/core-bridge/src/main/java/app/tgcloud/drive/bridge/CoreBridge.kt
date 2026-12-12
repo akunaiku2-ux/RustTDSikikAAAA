@@ -371,6 +371,37 @@ object CoreBridge {
         }
     }
 
+    /**
+     * Account ids that currently have a stored session. Ids only — never a
+     * phone number, never session bytes.
+     *
+     * Exists because of D-040: a diagnostics probe used to write a row for an
+     * account that never logged in, and that row is still on devices that ran
+     * the old build. It has to be removable without a factory reset.
+     */
+    suspend fun storedAccountIds(): List<String> = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext emptyList()
+        val path = databasePath ?: return@withContext emptyList()
+        try {
+            app.tgcloud.drive.bridge.ffi.`storedAccountIds`(path)
+        } catch (t: Throwable) {
+            recordFailure("storedAccountIds", t)
+            emptyList()
+        }
+    }
+
+    /** Remove one stored session; returns true when a row was deleted. */
+    suspend fun forgetSession(accountId: String): Boolean = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext false
+        val path = databasePath ?: return@withContext false
+        try {
+            app.tgcloud.drive.bridge.ffi.`forgetSession`(path, accountId)
+        } catch (t: Throwable) {
+            recordFailure("forgetSession", t)
+            false
+        }
+    }
+
     private fun ensureLoaded(): Boolean {
         loadNative()
         return nativeLoaded

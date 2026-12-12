@@ -359,6 +359,31 @@ fn flush(live: &mut Live) -> Result<(), BridgeError> {
     live.session.flush().map_err(storage)
 }
 
+/// Which account ids currently have a stored session. **Ids only**, sorted.
+///
+/// The UI needs this to clean up after the D-040 bug: the old `seal_round_trip`
+/// wrote a default snapshot under whatever account key the probe passed, so a
+/// device may hold a row for an account that never logged in. No session bytes
+/// and no keys cross the bridge.
+#[uniffi::export]
+pub fn stored_account_ids(db_path: String) -> Result<Vec<String>, BridgeError> {
+    let conn = open_store(&db_path)?;
+    let store = tg_telegram::SessionStore::new(&conn).map_err(storage)?;
+    store.stored_account_ids().map_err(storage)
+}
+
+/// Delete the stored session for `account_id`. Returns true when a row was
+/// removed.
+///
+/// Deliberately explicit and per-account: a "purge everything" button is how a
+/// real session gets lost, and this API exists to clean up one probe row.
+#[uniffi::export]
+pub fn forget_session(db_path: String, account_id: String) -> Result<bool, BridgeError> {
+    let conn = open_store(&db_path)?;
+    let store = tg_telegram::SessionStore::new(&conn).map_err(storage)?;
+    store.delete(&account_id).map_err(storage)
+}
+
 /// Unseal the stored session and report what could be read — without exposing
 /// any of it. Diagnostics (device test) and integration tests.
 #[uniffi::export]
@@ -415,13 +440,39 @@ pub fn seal_round_trip(
     keys: SessionKeys,
     account_id: String,
 ) -> Result<bool, BridgeError> {
-    let vault = keys.vault(&db_path, &account_id)?;
-    let snapshot = SessionSnapshot::from_default_session_data();
-    vault
-        .store(&snapshot, tg_telegram::unix_now_ms())
-        .map_err(storage)?;
-    let loaded = vault.load().map_err(storage)?;
-    Ok(loaded.is_some_and(|s| s.home_dc == snapshot.home_dc))
+    // A *probe*, not a login: it must leave no trace in the user's database.
+    //
+    // The previous version called `vault(...)` on the real path and `store`d a
+    // default snapshot there. On the device that made the status line report
+    // "1 session(s)" before any login had ever happened — a self-test wrote the
+    // session it was supposedly testing for (D-040). Diagnostics must never
+    // change the state they are measuring.
+    let unique = format!("{account_id}.probe.{}", tg_telegram::unix_now_ms());
+    let probe_path = if db_path == ":memory:" {
+        ":memory:".to_string()
+    } else {
+        let base = std::path::Path::new(&db_path);
+        let dir = base.parent().unwrap_or_else(|| std::path::Path::new("."));
+        dir.join(format!("vault-probe-{unique}.db"))
+            .to_string_lossy()
+            .to_string()
+    };
+    let result = (|| -> Result<bool, BridgeError> {
+        let vault = keys.vault(&probe_path, &account_id)?;
+        let snapshot = SessionSnapshot::from_default_session_data();
+        vault
+            .store(&snapshot, tg_telegram::unix_now_ms())
+            .map_err(storage)?;
+        let loaded = vault.load().map_err(storage)?;
+        Ok(loaded.is_some_and(|s| s.home_dc == snapshot.home_dc))
+    })();
+    // Always remove the scratch database, including its `-wal`/`-shm` siblings.
+    if probe_path != ":memory:" {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{probe_path}{suffix}"));
+        }
+    }
+    result
 }
 
 impl From<LoginFailure> for BridgeError {
@@ -492,7 +543,19 @@ mod tests {
             seal_key: vec![7u8; 32],
         };
         assert!(seal_round_trip(db.clone(), keys.clone(), "acct-9".into()).unwrap());
-        let probe = probe_vault(db.clone(), keys, "acct-9".into()).unwrap();
+
+        // The probe is what has to work; the *real* database must still be
+        // empty afterwards (D-040). `probe_vault` on a fresh file would create
+        // the row, so the check is a count, not a probe.
+        let probe_path = dir.join("own-vault.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&probe_path);
+        let vault = keys.vault(&probe_path, "acct-9").unwrap();
+        assert!(
+            vault.load().expect("fresh vault loads").is_none(),
+            "seal_round_trip must not store anything at the path it was given"
+        );
+
+        let probe = probe_vault(probe_path.clone(), keys.clone(), "acct-9".into()).unwrap();
         assert!(probe.has_row && probe.unsealed);
 
         // A different key must not open the row, and this is reported, not
@@ -502,7 +565,7 @@ mod tests {
             api_hash: "0123456789abcdef0123456789abcdef".into(),
             seal_key: vec![8u8; 32],
         };
-        let probe = probe_vault(db.clone(), wrong, "acct-9".into()).unwrap();
+        let probe = probe_vault(probe_path.clone(), wrong, "acct-9".into()).unwrap();
         assert!(probe.has_row, "the row exists");
         assert!(!probe.unsealed, "but the wrong key must not open it");
 
@@ -512,12 +575,56 @@ mod tests {
             api_hash: "x".into(),
             seal_key: vec![0u8; 31],
         };
-        match probe_vault(db, short, "acct-9".into()) {
+        match probe_vault(probe_path, short, "acct-9".into()) {
             Err(BridgeError::InvalidArgument { reason }) => {
                 assert!(reason.contains("32 bytes"), "{reason}")
             }
             other => panic!("expected InvalidArgument, got {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **D-040 regression.** A diagnostics probe must not change what it
+    /// measures: the device status line said "1 session(s)" before any login,
+    /// because `seal_round_trip` stored a default snapshot in the app's real
+    /// database.
+    #[test]
+    fn a_probe_leaves_no_rows_behind_and_no_scratch_files() {
+        let dir = std::env::temp_dir().join(format!("tgffi-norows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db").to_string_lossy().to_string();
+
+        let keys = SessionKeys {
+            api_id: 12345,
+            api_hash: "0123456789abcdef0123456789abcdef".into(),
+            seal_key: vec![7u8; 32],
+        };
+        assert!(seal_round_trip(db.clone(), keys.clone(), "acct-probe".into()).unwrap());
+
+        // The caller's database must not exist at all when we never logged in.
+        assert!(
+            !std::path::Path::new(&db).exists(),
+            "the probe created the user's database"
+        );
+        // And no scratch database may survive the probe.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "probe left files behind: {leftovers:?}"
+        );
+
+        // Running it twice must also succeed and stay clean.
+        assert!(seal_round_trip(db.clone(), keys, "acct-probe".into()).unwrap());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(leftovers.is_empty(), "second probe left files: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

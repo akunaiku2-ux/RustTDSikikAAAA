@@ -153,6 +153,26 @@ impl<'c> SessionStore<'c> {
         Ok(n > 0)
     }
 
+    /// Account ids that currently have a session, **sorted**.
+    ///
+    /// Ids only: no sealed bytes, no keys. Needed to clean up after the probe
+    /// bug in D-040, where a diagnostics round-trip stored a row for an account
+    /// that never logged in.
+    pub fn stored_account_ids(&self) -> CoreResult<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id FROM tg_sessions ORDER BY account_id")
+            .map_err(map_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(map_err)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(map_err)?);
+        }
+        Ok(ids)
+    }
+
     /// Number of stored sessions (diagnostics; never exposes content).
     pub fn count(&self) -> CoreResult<u64> {
         let n: i64 = self
@@ -254,5 +274,27 @@ mod tests {
         let s = SessionStore::new(&conn).unwrap();
         assert_eq!(s.lookup("nobody").unwrap(), SessionLookup::Missing);
         assert_eq!(s.get("nobody").unwrap(), None);
+    }
+    #[test]
+    fn stored_account_ids_lists_sorted_ids_and_delete_removes_one() {
+        let conn = store();
+        let store = SessionStore::new(&conn).unwrap();
+        for id in ["b-account", "a-account", "c-account"] {
+            store
+                .put(id, &SealedSession::new(vec![1, 2, 3]), 1_000)
+                .unwrap();
+        }
+        assert_eq!(
+            store.stored_account_ids().unwrap(),
+            vec!["a-account", "b-account", "c-account"]
+        );
+        assert!(store.delete("b-account").unwrap());
+        assert_eq!(
+            store.stored_account_ids().unwrap(),
+            vec!["a-account", "c-account"]
+        );
+        // Deleting what is not there is false, not an error.
+        assert!(!store.delete("b-account").unwrap());
+        assert_eq!(store.count().unwrap(), 2);
     }
 }
