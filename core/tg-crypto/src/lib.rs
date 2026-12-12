@@ -49,6 +49,7 @@ use zeroize::Zeroize;
 pub mod container;
 pub mod kdf;
 pub mod object;
+pub mod recovery;
 pub mod slots;
 
 pub use container::{
