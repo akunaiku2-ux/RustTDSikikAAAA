@@ -67,6 +67,10 @@ adb shell dumpsys batterystats app.tgcloud.drive | head -80
 | 16 | Encryption: encrypt, close vault, reopen | locked items unreadable, fail-closed messages |
 | 17 | Recovery drill | bundle import restores access |
 | 18 | Folder Sync dry-run + apply | conflicts surfaced, no silent deletes |
+| 19 | **F6 now:** tap "Test encrypted session storage" | "OK (Keystore key)" — proves the TEE-derived key seals/opens the session row on this device |
+| 20 | **F6 now:** tap "Test file encryption (TGCE)" | `records`, sealed size and "range matches plaintext"; the fetched window must be far smaller than the file |
+| 21 | **F6 now:** Settings → clear app data, reopen | key still present (it is Keystore-bound, not app-data-bound) and the earlier probe now reports an empty vault; uninstall+reinstall → new key, old rows unreadable |
+| 22 | **F6 now:** copy `tgcloud.db` to a second phone | rows do **not** open (device-bound key); the app must say "not unsealed", not crash |
 
 ## 6. Report
 

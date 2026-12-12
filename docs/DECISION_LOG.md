@@ -574,3 +574,85 @@ load → compare`) runs against a real SQLite file in `tg-ffi` tests, and a
 distinction that keeps a corrupt row from looking like a fresh install.
 Device-only work remains the Keystore wrap itself (`docs/ENCRYPTION_SPEC.md`),
 which is wired in F6.
+
+## D-031 · Content key wrapped per slot, never derived from the passphrase
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F6
+
+**Decision:** each sealed object gets a **random 32-byte content key**. Every
+secret (vault key, passphrase) enters through a *slot* that wraps that key:
+
+```text
+slot KEK = HKDF-SHA256(vault_key, salt)            # cheap, vault slot
+         | Argon2id(passphrase, salt, 64MiB/3/4)   # slow, passphrase slot
+wrapped  = AES-256-GCM(KEK, content_key, aad="tgce-slot|v1"||kind)
+record   = XChaCha20-Poly1305(content_key, prefix||index, aad=header-bound)
+```
+
+**Why not derive the content key straight from the passphrase?** Then every
+object would need an Argon2id run (64 MiB, ~0.3 s on a mid-range phone) at
+every read, including every 64 KiB window of a streaming read. Adding a
+passphrase later would also mean re-encrypting the file. With slot wrapping,
+adding or dropping a secret is a header rewrite, and the per-record path is a
+single AEAD call.
+
+**Consequences, accepted:**
+* The header must carry the KDF parameters, so they are attacker-visible and
+  attacker-editable. Both the header copy and the blob copy are checked against
+  each other, and the GCM tag covers the salt and kind; a changed parameter
+  therefore fails rather than quietly lowering the work factor.
+* AES-GCM for wrapping and XChaCha20 for records means two AEADs in the
+  dependency tree. `aes-gcm` needs the `aes` cargo feature explicitly —
+  `default-features = false` alone yields `AesGcm` without the AES backend and
+  fails at compile time with "no `Aes256Gcm` in the root". Cost of that
+  mistake: one red CI run.
+* 89-byte slots add ~120 hex characters per slot to a JSON header. Irrelevant
+  next to a 1 MiB record, but it does make the header human-readable — a
+  deliberate trade (debuggability) that the spec records.
+
+## D-032 · Seal key = HMAC(Keystore key, fixed label), not a wrapped random key
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F6
+
+**Decision:** `KeystoreKeys` generates an `HmacSHA256` key inside
+`AndroidKeyStore` and derives the 32-byte Rust seal key as
+`HMAC(key, "tgcloud/session-seal/v1")`.
+
+**Alternatives rejected:**
+* *Generate 32 random bytes in Kotlin and wrap them with a Keystore AES key.*
+  Requires storing the wrapped blob somewhere (a file or SharedPreferences)
+  and handling "blob exists but key was invalidated" — a second failure mode
+  for no benefit.
+* *Reuse a constant or a build-time key.* This is what the placeholder button
+  did; it means every install shares one secret. Removed.
+* *StrongBox-only.* Many devices lack it; `KeyGenParameterSpec` would throw and
+  the app could not store a session at all. Default TEE, with the label
+  versioned so a later rotation is possible.
+
+**Consequences:** the key is device-bound — copying the database to another
+phone does **not** restore the session (correct, and stated in the device test
+plan). Logout-with-purge calls `KeystoreKeys.delete()`, which makes every
+sealed row unreadable; plain logout keeps the key. The JVM test asserts the
+*absence* of a key on a device without a Keystore (`keyOrNull() == null`), so a
+future "fallback constant" regression fails CI rather than shipping.
+
+**Deliberately not done:** the key is not auth-bound (`setUserAuthenticationRequired`).
+Restoring a session happens at app start, before a biometric prompt could be
+shown. Making it auth-bound changes the product's launch behaviour and needs an
+explicit decision, not a quiet implementation detail.
+
+## D-033 · In-memory encryption stops at 256 MiB; the FFI takes paths
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F6
+
+**Decision:** `encryptFile` / `decryptRangeToFile` take **file paths**.
+`encryptBytes` exists for tests and small buffers and refuses > 256 MiB.
+
+**Why:** a part may be 1.9 GB. Passing that as a `Vec<u8>` through UniFFI means
+at least two full copies (Rust side, then Kotlin `ByteArray`) and a real risk of
+OOM on a 3 GB phone. Paths keep peak memory at chunk size; the streaming reader
+(F7) will reuse `DecryptCursor` instead of holding the whole object.
+
+**Consequences:** the app needs a writable scratch directory, so
+`CoreBridge.initialize` now records `cacheDir` and the UI self-test refuses to
+run when it is unset (rather than inventing `/tmp`, which does not exist on
+Android). Writes go through a `.tgce-tmp` sibling and a rename, so a crash
+cannot leave a truncated blob under the real name — a truncated TGCE header
+still parses, which would otherwise be a subtle data-loss bug.

@@ -1,6 +1,6 @@
 # STATUS — TG Cloud
 
-_Updated: 2026-12-11 (session 1) · Phase: **F3 in progress (session persistence done)**_
+_Updated: 2026-12-11 (session 1) · Phase: **F6 in progress (encryption container + Keystore landed)**_
 
 ## ✅ GERBANG F0 — LULUS (with evidence)
 
@@ -199,17 +199,76 @@ Landed `[HASIL-CI]`:
    reported as "not unsealed", closed-handle behaviour, key-length contract).
 
 **Not yet done (F5 remainder):** restrict `open_session_at`'s unlock path to the
-runtime-owned `LoginSession` and drop the now-dead sign-in branch, wire the
-Android Keystore so the seal key is device-wrapped (F6), and run
-`docs/DEVICE_TEST_PLAN.md` row 1. Nothing here
+runtime-owned `LoginSession` and drop the now-dead sign-in branch, and run
+`docs/DEVICE_TEST_PLAN.md` row 1. The Keystore wrap listed here was completed
+in F6 (D-032). Nothing here
 has touched live Telegram: every network claim stays `[BELUM-DIVERIFIKASI]`
 until `docs/DEVICE_TEST_PLAN.md` row 1 is run on a device. No Telegram network call has been made yet; every
 device-level claim remains `[BELUM-DIVERIFIKASI]`.
 
+### F6 — Encryption container · **IN PROGRESS** (container + Keystore landed)
+
+Run **`48937422950` · 6/6 success** · commit `f5d1b80` · gates
+`gate-f6-crypto`.
+
+Measured `[HASIL-CI]`:
+- Rust tests **222** (from 183): `tg-crypto` **30** new, `tg-ffi` **25 → 34**
+  (+9 in the new `encryption` module), everything else unchanged.
+  183 + 30 + 9 = 222, which is the number `test-summary.log` reports.
+  Evidence: `logs-rust-check/test-summary.log`, published in run 48937422950 —
+  added in this phase because the report used to keep only the last 200 log
+  lines and per-crate counts were unverifiable.
+- Kotlin JVM tests **18** (from 14): `KeystoreContractTest` 4 new.
+  Evidence: `kotlin-test-summary.log` (JUnit XML parsed by
+  `ci/kotlin_test_summary.py`).
+- APK **23,979,779 B** (from 23,748,483; +231,296 B for chacha20poly1305,
+  aes-gcm, argon2, hkdf). Budget 40 MiB.
+
+Landed `[HASIL-CI]`:
+1. **TGCE v1 container** (`core/tg-crypto`, D-031): `header_len u32` +
+   compact-JSON header + one XChaCha20-Poly1305 record per chunk, nonce
+   `prefix(16)||index(8 BE)`, AAD binds the *header hash* and the index. 7 tests
+   in `container` (index binding, header binding, every-bit-flip, truncation,
+   prefix mismatch, closed-form offsets, empty file).
+2. **Key slots** (`slots`): a random content key per object, wrapped per secret
+   with AES-256-GCM; slot = 89 bytes hex (`kind|params|salt|nonce|wrap|tag`).
+   Vault slots use HKDF-SHA256, passphrase slots Argon2id (m=64 MiB, t=3, p=4).
+   Any single-byte edit of a slot fails closed (89 positions tested).
+3. **Random access** (`object`): `seal`, `open_range`, `open_all`,
+   `DecryptCursor`. A 48-case proptest asserts a random `[a,b)` decrypts to the
+   exact plaintext slice, and a 64 KiB cursor reassembles a 300 KB object
+   (digest-verified). `cipher_len` reports the **exact** record window, not the
+   reserved one, so a caller never fetches bytes past EOF.
+4. **Bridge surface** (`tg-ffi::encryption`): `encryptFile`, `encryptBytes`,
+   `decryptRangeToFile`, `decryptFileInfo`, `inspectSealed`, `decryptName`,
+   `fileSha256`. Paths, not buffers (D-033); writes are atomic
+   (`*.tgce-tmp` → rename); >256 MiB refused before allocating. 8 tests.
+5. **Android Keystore seal key** (`KeystoreKeys`, D-032): HMAC-SHA256 key inside
+   `AndroidKeyStore` → `HMAC(key, "tgcloud/session-seal/v1")` = the 32 bytes Rust
+   expects. The hard-coded placeholder key is **gone** from `MainActivity`.
+   JVM tests assert the no-Keystore path returns null (no fallback constant).
+6. **On-screen self-test**: "Test encrypted session storage" now uses the
+   Keystore key, and "Test file encryption (TGCE)" seals 200 KB, reads a
+   512-byte range back at offset 100,000 and compares bytes, showing record
+   count and how few ciphertext bytes were needed.
+
+**Not done in F6 (explicit):**
+- Upload/download still move **plaintext**. Wiring `encrypt_file` into the
+  transfer path is F7; until then the app does not claim files are encrypted.
+- **Argon2id known-answer vector is missing** — determinism and salt-binding
+  are tested, interoperability with a reference implementation is not
+  (`[BELUM-DIVERIFIKASI]`, `docs/ENCRYPTION_SPEC.md`).
+- Nonce uniqueness over 10⁶ indexes not tested (the construction makes reuse
+  impossible by design; recorded rather than pretended).
+- Telegram recovery/loss bundle (`TGCE recovery bundle`) not started.
+- Keystore path itself is **only** JVM-tested for the *failure* branch:
+  `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
+
 ## Next steps
 
-1. F4 continued: expose the sealed session store through the bridge so
-   `stored_sessions` reports real counts, then the login flow.
-2. Upload job control (start/pause/resume/cancel) through the bridge, driven by
-   `tg-transfer`'s state machine.
-3. Kotlin: `ViewModel` + navigation; keep every business decision in Rust.
+1. F6 remainder: recovery bundle, `DecryptCursor` wired into the transfer
+   engine, and the real on-device Keystore check.
+2. Then F7: encrypt on upload, decrypt on range reads, so the spec's promises
+   become the product's behaviour.
+3. F5 remainder (optional cleanup): `open_session_at` still opens a vault-key
+   path that sign-in does not use.
