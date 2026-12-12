@@ -249,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn core_status_is_never_a_secret() {
-        let s = core_status();
+        let s = core_status().await;
         // Nothing in the DTO can carry a key: all fields are numeric/version.
         assert!(s.stored_sessions <= u64::from(u32::MAX));
         assert!(!s.core_version.contains("session"));
