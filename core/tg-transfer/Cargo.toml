@@ -8,6 +8,10 @@ repository.workspace = true
 
 [dependencies]
 tg-core-types = { path = "../tg-core-types", version = "0.1.0" }
+# The uploader drives the MTProto boundary (`TgClientAsync`) rather than a
+# socket, so every branch is testable with a fake. `tg-telegram` must not
+# depend on this crate or that becomes a cycle — it does not.
+tg-telegram = { path = "../tg-telegram", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
