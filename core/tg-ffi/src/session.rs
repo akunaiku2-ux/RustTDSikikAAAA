@@ -32,7 +32,7 @@
 //! secret input, and it never appears in a return value, an error message or
 //! `Debug`. The account id returned to the UI is a numeric Telegram user id.
 
-use crate::api::{BridgeError, SessionKeys};
+use crate::api::{open_store, BridgeError, SessionKeys};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tg_telegram::login::{LoginFailure, LoginNext, LoginSession};
