@@ -82,7 +82,10 @@ mod tests {
 
     #[tokio::test]
     async fn classify_probe_reports_rate_limit() {
-        assert_eq!(probe_classify_message("FLOOD_WAIT".into()).await, "RateLimit");
+        assert_eq!(
+            probe_classify_message("FLOOD_WAIT".into()).await,
+            "RateLimit"
+        );
     }
 
     #[tokio::test]
