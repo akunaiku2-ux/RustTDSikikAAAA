@@ -139,7 +139,14 @@ pub fn decrypt_file_streaming_verified(
     let partial = partial_path(out);
     // A stale partial from an interrupted run must not be appended to.
     let _ = std::fs::remove_file(&partial);
-    let written = write_windows(&mut source, &opened, content_key, &partial, total, window_bytes);
+    let written = write_windows(
+        &mut source,
+        &opened,
+        content_key,
+        &partial,
+        total,
+        window_bytes,
+    );
 
     match written {
         Ok(hash) => {
@@ -173,7 +180,8 @@ fn write_windows(
 ) -> CoreResult<String> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    let out_file = File::create(partial).map_err(|e| io_error("create", &partial.display().to_string(), e))?;
+    let out_file =
+        File::create(partial).map_err(|e| io_error("create", &partial.display().to_string(), e))?;
     let mut writer = BufWriter::new(out_file);
     let mut offset = 0u64;
     // The header is parsed once and reused: re-reading it per window would be
@@ -209,7 +217,11 @@ fn write_windows(
         .flush()
         .map_err(|e| io_error("flush", &partial.display().to_string(), e))?;
     drop(writer);
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn partial_path(out: &Path) -> std::path::PathBuf {
@@ -232,7 +244,7 @@ fn io_error(what: &str, path: &str, e: std::io::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     struct TempDir(std::path::PathBuf);
 
     impl TempDir {
@@ -280,11 +292,8 @@ mod tests {
         })
         .unwrap();
         std::fs::write(&path, &sealed.blob).unwrap();
-        let content_key = crate::open_content_key(
-            &sealed.header,
-            &crate::KeyMaterial::Vault(key()),
-        )
-        .unwrap();
+        let content_key =
+            crate::open_content_key(&sealed.header, &crate::KeyMaterial::Vault(key())).unwrap();
         (path, content_key)
     }
 
