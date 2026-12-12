@@ -1,6 +1,6 @@
 # STATUS — TG Cloud
 
-_Updated: 2026-12-11 (session 1) · Phase: **F3 in progress (core foundation landed)**_
+_Updated: 2026-12-11 (session 1) · Phase: **F3 in progress (session persistence done)**_
 
 ## ✅ GERBANG F0 — LULUS (with evidence)
 
@@ -89,8 +89,31 @@ Landed and verified `[HASIL-CI]`:
    SQLite persistence of an opaque (already encrypted) session blob, `Debug`
    provably never prints bytes, atomic overwrite, isolated accounts.
 
-Still to do in F3: `TgClient` impl over grammers (`SenderPool`/`Client`), our
-`grammers_session::Session` impl, upload/download engine wiring, oplog/index.
+**Session persistence (increment 2)** — run `48903967361`/`48904612966`,
+`tg-telegram` **67 tests** (`[HASIL-CI]`):
+4. **AEAD sealing** (`seal`): `TGSS` frame, XChaCha20-Poly1305, account-bound
+   AAD, fresh nonce per frame, zeroizing key that never renders bytes,
+   tamper/truncation/wrong-key all fail closed (10 tests).
+5. **Session snapshot** (`snapshot`): versioned JSON over grammers' own types;
+   a newer version is refused, not guessed; peer keys validated (10 tests).
+6. **`grammers::Session` bridge** (`session_bridge`): cheap cached reads,
+   100 ms write coalescing, failed writes retried, `Drop` flushes; tested with
+   a real recorder and with 8 concurrent threads (11 tests).
+7. **Invocation mapping** (`invocation`): `FLOOD_WAIT` uses the server's
+   `value` field, transport 404 → re-auth, 429 → rate limit, unknown 4xx →
+   permanent (14 tests).
+8. **End-to-end vault** (`vault`): snapshot → seal → SQLite → reopen, proven
+   to store ciphertext only and to refuse a blob moved to another account
+   (11 tests).
+
+Also fixed a real reproducibility hole during this increment (D-020): the
+committed `Cargo.lock` was stale — it omitted `tg-spike` and all 8
+`grammers-*` crates. Lock is now 286 packages and CI hard-fails if that
+regresses.
+
+Still to do in F3: live `TgClient` over `SenderPool`/`Client` (upload,
+download range, delete), upload/download engine wiring, oplog/index
+(`tg-index` HLC snapshot+log).
 
 ## Next steps
 

@@ -225,3 +225,74 @@ these crates ends up in the **shipped** `.so` (verifiable with `cargo tree -e
 features -i bincode` on the release build), upgrade uniffi or drop the
 `uniffi_bindgen` feature. `cargo audit` failures remain non-blocking warnings
 until F7, and that policy is written down rather than implied.
+
+### D-018 · Session persistence design: own snapshot format, grammers types re-used
+
+Implemented in `tg-telegram` (`seal`, `snapshot`, `session_bridge`, `vault`),
+run `48903967361` / `48904612966`, `[HASIL-CI]` 67 tests in `tg-telegram`.
+
+**Format (ours, not grammers'):** the stored row is a self-describing frame
+`"TGSS" | ver u8 | nonce(24) | XChaCha20-Poly1305 ciphertext+tag`, with
+AAD = `"tg-session:<account-id>"`. The plaintext is a versioned JSON
+`SessionSnapshot { v, home_dc, dc_options, peers, updates_state }`.
+
+Why our own frame instead of grammers' SQLite schema (5 tables):
+- one row per account is atomic to write and atomic to replace — no torn
+  multi-table state after a crash;
+- the AAD binds a blob to an account, so a copied row cannot impersonate a
+  login (tested: `another_account_cannot_open_the_blob`);
+- a schema change in grammers cannot silently reinterpret our stored data.
+
+Why the *types* are still grammers' (`grammers-session` feature `serde`,
+verified present for `DcOption`/`PeerInfo`/`UpdatesState`/`PeerId`): a
+hand-copied mirror would drift, and drift in an auth key or update state is
+data loss.
+
+**Write policy:** hot reads are served from an in-memory mirror (the trait
+requires them to be cheap); mutations write back the whole snapshot with a
+100 ms coalescing window, a failed write stays dirty and is retried, and
+`Drop` flushes so shutdown never loses update state.
+
+**Honest limitation:** the seal key is supplied by the caller today. Until the
+Keystore wiring lands (F4) a caller could pass a weak key; that is recorded in
+the module docs rather than implied to be safe.
+
+### D-019 · Invocation error mapping is unit-tested against grammers' real shape
+
+`InvocationError` is mapped (`tg-telegram::invocation`) and **never** leaks
+past the `TgClient` boundary. Two grammers details that are easy to get wrong,
+both now pinned by tests:
+- `RpcError` **strips digits from the name** and puts them in `value`
+  (`FLOOD_WAIT_31` → `name="FLOOD_WAIT"`, `value=Some(31)`). Parsing the raw
+  string would lose the wait and retry too early.
+- `transport 404` = no valid auth key → `Auth` (re-login), `429` = too many
+  connections → `RateLimit` with a 60 s floor. Treating both as plain IO
+  retries is what causes multi-hour flood loops.
+
+Unclassified `4xx` defaults to `Permanent`: looping a malformed request is
+worse than surfacing it once. Only `Transient` and `RateLimit` consume a retry
+budget.
+
+### D-020 · Reproducibility gap found and closed: the committed lock was stale
+
+`[HASIL-CI]` the committed `core/Cargo.lock` had 209 packages and **zero**
+`grammers`/`tg-spike` entries: `bootstrap-locks` only ran
+`cargo generate-lockfile` when the file was *absent*, so the lock was never
+refreshed after `tg-spike` was added. Every run resolved dependencies from the
+environment instead of the repository — the builds were green but not
+reproducible from the commit.
+
+Fix: `bootstrap-locks` now always regenerates; `rust-check` warns when a
+workspace crate is missing from the committed lock and hard-fails if
+regeneration cannot produce it. After the fix the lock holds **286 packages**
+including `tg-spike` and the 8 `grammers-*` crates.
+
+### D-021 · New unmaintained crate: `chrono 0.4.46` (RUSTSEC-2026-0543)
+
+Appeared in run `48901815770` (absent in `48898782171`). It is **not** in the
+committed lock, i.e. it is resolved from the environment, which is exactly the
+class of drift D-020 was about — the advisory is therefore recorded as
+*conditionally* ours: it is real for the environments where CI resolves it and
+must be re-checked once the refreshed lock is authoritative.
+Status: non-blocking warning until F7, same policy as D-017, and it must be
+re-verified with `cargo tree -i chrono` on a lock-only build before F7 exit.
