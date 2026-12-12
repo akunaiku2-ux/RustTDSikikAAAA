@@ -697,9 +697,11 @@ mod cursor_tests {
         let window = cursor.next_window(10_000).unwrap().unwrap();
         assert_eq!(window.len(), 10_000);
         assert_eq!(window[0], (150_000 % 256) as u8);
-        cursor.seek(199_000);
+        let object_len = 200 * 1024u64;
+        cursor.seek(object_len - 1_000);
         let tail = cursor.next_window(usize::MAX).unwrap().unwrap();
-        assert_eq!(tail.len(), 1024);
+        assert_eq!(tail.len() as u64, 1_000);
+        assert_eq!(tail.last().copied(), Some(((object_len - 1) % 256) as u8));
         assert!(cursor.next_window(1024).unwrap().is_none());
     }
 }
