@@ -244,7 +244,10 @@ impl LoginSession {
     /// Returns [`LoginNext::PasswordRequired`] when 2FA is enabled (the hint is
     /// surfaced via [`password_hint`](Self::password_hint)), or
     /// [`LoginNext::Done`] when the account is signed in.
-    pub async fn submit_code(&mut self, raw_code: &str) -> Result<LoginNext, LoginFailure> {
+    pub async fn submit_code(
+        &mut self,
+        raw_code: &str,
+    ) -> Result<(LoginNext, Option<grammers_client::peer::User>), LoginFailure> {
         use grammers_client::client::SignInError;
         let code = normalize_code(raw_code)?;
         let pending = self
@@ -252,13 +255,13 @@ impl LoginSession {
             .as_ref()
             .ok_or_else(|| LoginFailure::invalid_argument("request a login code first"))?;
         match self.client.sign_in(&pending.token, &code).await {
-            Ok(_user) => {
+            Ok(user) => {
                 self.pending = None;
-                Ok(LoginNext::Done)
+                Ok((LoginNext::Done, Some(user)))
             }
             Err(SignInError::PasswordRequired(token)) => {
                 self.password_token = Some(token);
-                Ok(LoginNext::PasswordRequired)
+                Ok((LoginNext::PasswordRequired, None))
             }
             Err(SignInError::InvalidCode) => Err(LoginFailure::invalid_code()),
             Err(SignInError::SignUpRequired) => Err(LoginFailure::sign_up_required()),
@@ -275,7 +278,10 @@ impl LoginSession {
     }
 
     /// Step 3: submit the 2FA password.
-    pub async fn submit_password(&mut self, password: &str) -> Result<LoginNext, LoginFailure> {
+    pub async fn submit_password(
+        &mut self,
+        password: &str,
+    ) -> Result<(LoginNext, Option<grammers_client::peer::User>), LoginFailure> {
         use grammers_client::client::SignInError;
         validate_password(password)?;
         let token = self
@@ -283,9 +289,9 @@ impl LoginSession {
             .take()
             .ok_or_else(|| LoginFailure::invalid_argument("no password step is pending"))?;
         match self.client.check_password(token, password).await {
-            Ok(_user) => {
+            Ok(user) => {
                 self.pending = None;
-                Ok(LoginNext::Done)
+                Ok((LoginNext::Done, Some(user)))
             }
             Err(SignInError::InvalidPassword(token)) => {
                 // Keep the fresh token: Telegram rotates the SRP salts after a

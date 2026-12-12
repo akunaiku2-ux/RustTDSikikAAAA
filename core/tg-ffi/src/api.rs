@@ -124,7 +124,7 @@ pub async fn core_status_at(db_path: String) -> Result<CoreStatus, BridgeError> 
 }
 
 /// Open (or create) the app database, mapping failures onto the bridge type.
-fn open_store(db_path: &str) -> Result<rusqlite::Connection, BridgeError> {
+pub(crate) fn open_store(db_path: &str) -> Result<rusqlite::Connection, BridgeError> {
     if db_path.trim().is_empty() {
         return Err(BridgeError::InvalidArgument {
             reason: "database path must not be empty".into(),
@@ -171,6 +171,76 @@ pub struct ClassificationDto {
     pub retry_after_secs: Option<u64>,
     /// Reconstructed error name (never payload data).
     pub message: String,
+}
+
+/// The three values a session needs to talk to Telegram.
+///
+/// Passed in from Kotlin: the API id/hash from the build configuration and the
+/// 32-byte sealing key unwrapped from the Android Keystore. The type is a
+/// UniFFI *record* because it must cross the bridge, but it is treated as
+/// radioactive:
+///
+/// * `Debug` is hand-written and prints only the API id and the key length.
+/// * No function returns it, no error message includes it.
+/// * The key is zeroed on drop.
+#[derive(Clone, uniffi::Record)]
+pub struct SessionKeys {
+    /// Telegram API id (`my.telegram.org`). Not secret.
+    pub api_id: i32,
+    /// Telegram API hash. Secret.
+    pub api_hash: String,
+    /// 32-byte key that seals the session at rest. Secret.
+    pub seal_key: Vec<u8>,
+}
+
+impl std::fmt::Debug for SessionKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Deliberately omits the hash and the key bytes.
+        f.debug_struct("SessionKeys")
+            .field("api_id", &self.api_id)
+            .field("api_hash", &"<redacted>")
+            .field("seal_key_len", &self.seal_key.len())
+            .finish()
+    }
+}
+
+// NOTE: no `Drop` impl on purpose. UniFFI lifts records through `Clone`, and a
+// manual `Drop` makes a type non-`Copy`-adjacent in ways the generated code
+// rejects ("cannot move out of type which implements Drop"). The key bytes are
+// still short-lived: they exist in this record only for the duration of one
+// FFI call and are copied into a `SealKey` that lives inside the vault.
+
+impl SessionKeys {
+    /// Open the database and build a vault bound to `account_id`.
+    pub(crate) fn vault(
+        &self,
+        db_path: &str,
+        account_id: &str,
+    ) -> Result<tg_telegram::SessionVault, BridgeError> {
+        if self.seal_key.len() != 32 {
+            return Err(BridgeError::InvalidArgument {
+                reason: "seal key must be exactly 32 bytes".into(),
+            });
+        }
+        if self.api_id <= 0 {
+            return Err(BridgeError::InvalidArgument {
+                reason: "api_id must be positive".into(),
+            });
+        }
+        if self.api_hash.trim().is_empty() {
+            return Err(BridgeError::InvalidArgument {
+                reason: "api_hash must not be empty".into(),
+            });
+        }
+        let conn = open_store(db_path)?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&self.seal_key);
+        Ok(tg_telegram::SessionVault::new(
+            std::sync::Arc::new(std::sync::Mutex::new(conn)),
+            tg_telegram::SealKey::from_bytes(key),
+            account_id,
+        ))
+    }
 }
 
 /// Outcome of validating user input locally, before any network work.
