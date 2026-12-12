@@ -23,9 +23,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.unit.dp
 import app.tgcloud.drive.bridge.CoreBridge
 import app.tgcloud.drive.bridge.KeystoreKeys
@@ -52,9 +58,23 @@ class MainActivity : ComponentActivity() {
             TgCloudTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     // F5: the login screen is the entry point. Home stays
-                    // reachable for core diagnostics until the flow is wired
-                    // to the live client (docs/STATUS.md, F5).
-                    LoginScreen(modifier = Modifier.padding(innerPadding))
+                    // reachable for core diagnostics and the self-tests; until
+                    // the flow is wired to the live client it is one button
+                    // away, not a hidden screen.
+                    var showHome by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(false)
+                    }
+                    if (showHome) {
+                        HomeScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onBack = { showHome = false },
+                        )
+                    } else {
+                        LoginScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onOpenDiagnostics = { showHome = true },
+                        )
+                    }
                 }
             }
         }
@@ -69,7 +89,10 @@ class MainActivity : ComponentActivity() {
  * the core cannot be reached the screen says so instead of pretending.
  */
 @Composable
-fun HomeScreen(modifier: Modifier = Modifier) {
+fun HomeScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit = {},
+) {
     var status by remember { mutableStateOf<CoreStatus?>(null) }
     var probed by remember { mutableStateOf(false) }
     var vaultText by remember { mutableStateOf("") }
@@ -80,15 +103,24 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     var recoveryBusy by remember { mutableStateOf(false) }
     var streamText by remember { mutableStateOf("") }
     var streamBusy by remember { mutableStateOf(false) }
+    var lastCrash by remember { mutableStateOf<String?>(null) }
+    val activity = LocalContext.current
 
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
         probed = true
+        lastCrash = CrashLog.readOrNull(activity)
     }
 
     Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        // Scrollable: with five self-test buttons plus a crash report the
+        // content is taller than a small phone's screen, and a `Column` that
+        // overflows simply hides its last child.
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -103,6 +135,42 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             text = coreStatusLine(status, probed),
             style = MaterialTheme.typography.labelLarge
         )
+
+        // If the app crashed before, this is where the user can read it — no
+        // adb, no logcat, and the text can be copied into a report.
+        lastCrash?.let { crash ->
+            Text(
+                text = "Previous crash captured (tap to copy, details below)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                text = crash.take(2000),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            )
+            Button(
+                onClick = {
+                    val clipboard =
+                        activity.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("TG Cloud crash", crash))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Copy crash report")
+            }
+            Button(
+                onClick = {
+                    CrashLog.clear(activity)
+                    lastCrash = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Clear crash report")
+            }
+        }
 
         // F6 device probe: the seal key now comes from the Android Keystore,
         // never from a constant. If the Keystore is unusable the button says so
@@ -190,6 +258,10 @@ fun HomeScreen(modifier: Modifier = Modifier) {
 
         if (streamText.isNotEmpty()) {
             Text(text = streamText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text("Back to sign-in")
         }
     }
 }
@@ -412,5 +484,5 @@ internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
     }
     val arch = if (status.arm64) "arm64" else "non-arm64"
     return "Rust core: ready — ${status.coreVersion} · $arch · $abi · " +
-        "${status.storedSessions} session(s)"
+        "${status.storedSessions} session(s) · ${CoreBridge.nativeStatusLine()}"
 }

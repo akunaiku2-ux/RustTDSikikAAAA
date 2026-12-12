@@ -15,6 +15,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -56,37 +60,49 @@ data class LoginActions(
 /**
  * Decide the next state after the user pressed the primary button.
  *
- * Returns the new state. When the network step is not implemented yet the
- * message says so explicitly — a fake "code sent" would be worse than an
- * honest gap.
+ * **Suspended, not blocking.** The first version of this function called the
+ * native bridge directly from a Compose click handler. On a real device that
+ * force-closed the app the moment "Continue" was pressed: the click ran on the
+ * UI thread, the very first call loads a ~19 MB JNA-backed library, and a
+ * handler that slow is not survivable in a frame. Every call that can touch
+ * native code now hops to [Dispatchers.IO] and the button stays disabled while
+ * it runs (see `docs/DECISION_LOG.md` D-038).
+ *
+ * When the network step is not implemented yet the message says so explicitly —
+ * a fake "code sent" would be worse than an honest gap.
  */
-fun advanceLogin(state: LoginUi): LoginUi {
+suspend fun advanceLogin(state: LoginUi): LoginUi {
     if (state.busy) return state
+    val busy = state.copy(busy = true, message = "Checking…", isError = false)
     return when (state.step) {
         LoginStep.Phone -> {
-            val check = CoreBridge.checkPhone(state.phone)
-                ?: return state.copy(
+            val check = withContext(Dispatchers.IO) { CoreBridge.checkPhone(state.phone) }
+                ?: return busy.copy(
+                    busy = false,
                     message = "Rust core is not loaded, so the number cannot be checked.",
                     isError = true,
                 )
-            if (!check.ok) return state.copy(message = check.reason, isError = true)
-            state.copy(
+            if (!check.ok) return busy.copy(busy = false, message = check.reason, isError = true)
+            busy.copy(
                 step = LoginStep.Code,
                 phone = check.normalized,
+                busy = false,
                 message = "Number accepted. Sending the code needs the live " +
                     "connection (not wired yet — see docs/STATUS.md).",
                 isError = false,
             )
         }
         LoginStep.Code -> {
-            val check = CoreBridge.checkLoginCode(state.code)
-                ?: return state.copy(
+            val check = withContext(Dispatchers.IO) { CoreBridge.checkLoginCode(state.code) }
+                ?: return busy.copy(
+                    busy = false,
                     message = "Rust core is not loaded, so the code cannot be checked.",
                     isError = true,
                 )
-            if (!check.ok) return state.copy(message = check.reason, isError = true)
-            state.copy(
+            if (!check.ok) return busy.copy(busy = false, message = check.reason, isError = true)
+            busy.copy(
                 code = check.normalized,
+                busy = false,
                 message = "Code format is valid. Verifying it needs the live " +
                     "connection (not wired yet).",
                 isError = false,
@@ -94,9 +110,10 @@ fun advanceLogin(state: LoginUi): LoginUi {
         }
         LoginStep.Password -> {
             if (state.password.isEmpty()) {
-                return state.copy(message = "Enter your two-factor password.", isError = true)
+                return busy.copy(busy = false, message = "Enter your two-factor password.", isError = true)
             }
-            state.copy(
+            busy.copy(
+                busy = false,
                 message = "Password entered. The 2FA check needs the live " +
                     "connection (not wired yet).",
                 isError = false,
@@ -113,9 +130,13 @@ fun actionsFor(state: LoginUi): LoginActions = when (state.step) {
 }
 
 @Composable
-fun LoginScreen(modifier: Modifier = Modifier) {
+fun LoginScreen(
+    modifier: Modifier = Modifier,
+    onOpenDiagnostics: () -> Unit = {},
+) {
     var ui by remember { mutableStateOf(LoginUi()) }
     val actions = actionsFor(ui)
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp),
@@ -185,11 +206,23 @@ fun LoginScreen(modifier: Modifier = Modifier) {
         }
 
         Button(
-            onClick = { ui = advanceLogin(ui) },
+            onClick = {
+                // Never call into the bridge from the click itself; the work is
+                // suspended and may load the native library on first use.
+                val snapshot = ui
+                scope.launch { ui = advanceLogin(snapshot) }
+            },
             enabled = actions.canSubmit && !ui.busy,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(actions.primaryLabel)
+            Text(if (ui.busy) "Working…" else actions.primaryLabel)
+        }
+
+        // Diagnostics + self-tests. The login flow is not wired to the network
+        // yet; hiding the screens that *do* work behind an unreachable step
+        // made the app look broken.
+        Button(onClick = onOpenDiagnostics, modifier = Modifier.fillMaxWidth()) {
+            Text("Diagnostics & self-tests")
         }
     }
 }

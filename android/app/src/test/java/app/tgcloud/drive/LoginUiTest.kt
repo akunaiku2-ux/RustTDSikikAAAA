@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 
 /**
  * Tests for the login screen's pure state machine.
@@ -30,7 +31,7 @@ class LoginUiTest {
 
     @Test
     fun anUnloadedCore_blocksAdvancingWithAnHonestMessage() {
-        val next = advanceLogin(LoginUi(phone = "+31612345678"))
+        val next = runBlocking { advanceLogin(LoginUi(phone = "+31612345678")) }
         assertEquals(LoginStep.Phone, next.step)
         assertTrue(next.isError)
         assertTrue(
@@ -42,7 +43,7 @@ class LoginUiTest {
     @Test
     fun aBusyState_ignoresFurtherTaps() {
         val busy = LoginUi(phone = "+31612345678", busy = true)
-        assertEquals(busy, advanceLogin(busy))
+        assertEquals(busy, runBlocking { advanceLogin(busy) })
     }
 
     @Test
@@ -57,9 +58,11 @@ class LoginUiTest {
 
     @Test
     fun anEmptyPassword_isRejectedBeforeAnyCall() {
-        val next = advanceLogin(
-            LoginUi(step = LoginStep.Password, phone = "+31612345678", password = "")
-        )
+        val next = runBlocking {
+            advanceLogin(
+                LoginUi(step = LoginStep.Password, phone = "+31612345678", password = "")
+            )
+        }
         assertTrue(next.isError)
         assertTrue(next.message.contains("two-factor"))
     }

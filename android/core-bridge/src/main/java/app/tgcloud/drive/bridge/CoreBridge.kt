@@ -140,7 +140,14 @@ object CoreBridge {
      */
     fun checkPhone(raw: String): InputCheck? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.`checkPhone`(raw)
+        return try {
+            app.tgcloud.drive.bridge.ffi.`checkPhone`(raw)
+        } catch (t: Throwable) {
+            // A JNA/UniFFI failure here must not take the process down; record
+            // it where the diagnostics screen can show it.
+            loadError = "checkPhone: ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
     }
 
     /**
@@ -313,7 +320,12 @@ object CoreBridge {
     /** Validate a login code locally, before any network round trip. */
     fun checkLoginCode(raw: String): InputCheck? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.`checkLoginCode`(raw)
+        return try {
+            app.tgcloud.drive.bridge.ffi.`checkLoginCode`(raw)
+        } catch (t: Throwable) {
+            loadError = "checkLoginCode: ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
     }
 
     /** Map a Telegram error onto the retry-policy vocabulary used in Rust. */
@@ -326,4 +338,12 @@ object CoreBridge {
         loadNative()
         return nativeLoaded
     }
+
+    /**
+     * Diagnostics snapshot for the home screen: proves whether the native
+     * library is actually present before blaming anything else.
+     */
+    fun nativeStatusLine(): String =
+        if (nativeLoaded) "native: loaded"
+        else "native: NOT loaded" + (loadError?.let { " ($it)" } ?: "")
 }
