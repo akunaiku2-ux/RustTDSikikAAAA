@@ -17,10 +17,10 @@
 //! (D-030): Kotlin calls them from `Dispatchers.IO`.
 
 use crate::api::BridgeError;
+use sha2::Digest;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
-use sha2::Digest;
 use tg_core_types::CoreError;
 use tg_crypto::{
     header_hash_hex, open_header, open_range, record_count, seal, KeyMaterial, ObjectHeader,
@@ -74,7 +74,7 @@ pub struct SealedInfo {
 impl SealedInfo {
     fn from_parts(sealed: &SealedObject) -> Result<Self, BridgeError> {
         let header_bytes = sealed.header.to_bytes()?;
-            Ok(Self {
+        Ok(Self {
             total_bytes: sealed.blob.len() as u64,
             plaintext_bytes: sealed.header.plaintext_size,
             chunk_size: sealed.header.chunk_size,
@@ -287,10 +287,7 @@ fn to_material(keys: &[KeyInput]) -> Result<Vec<KeyMaterial>, BridgeError> {
         match key {
             KeyInput::Vault { key } => {
                 let bytes: [u8; 32] = key.as_slice().try_into().map_err(|_| {
-                    invalid(format!(
-                        "vault key must be 32 bytes, got {}",
-                        key.len()
-                    ))
+                    invalid(format!("vault key must be 32 bytes, got {}", key.len()))
                 })?;
                 out.push(KeyMaterial::Vault(tg_crypto::Key32::from_bytes(bytes)));
             }
@@ -326,8 +323,7 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, BridgeError> {
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), BridgeError> {
     let tmp = path.with_extension("tgce-tmp");
     {
-        let mut file =
-            File::create(&tmp).map_err(|e| storage(&tmp.display().to_string(), e))?;
+        let mut file = File::create(&tmp).map_err(|e| storage(&tmp.display().to_string(), e))?;
         file.write_all(bytes)
             .map_err(|e| storage(&tmp.display().to_string(), e))?;
         file.sync_all()
@@ -436,7 +432,10 @@ mod tests {
         assert_eq!(info.chunk_size, 64 * 1024);
         assert_eq!(info.records, 4); // 3 full + 1 partial
         assert_eq!(info.slot_kinds, vec!["vault".to_string()]);
-        assert!(info.total_bytes > info.plaintext_bytes, "records carry tags");
+        assert!(
+            info.total_bytes > info.plaintext_bytes,
+            "records carry tags"
+        );
         assert_eq!(info.header_hash.len(), 64);
 
         let read = decrypt_range_to_file(
@@ -453,7 +452,11 @@ mod tests {
             &plain[100_000..100_500]
         );
         // The fetched window must be far smaller than the whole object.
-        assert!(read.cipher_len < info.total_bytes / 2, "{}", read.cipher_len);
+        assert!(
+            read.cipher_len < info.total_bytes / 2,
+            "{}",
+            read.cipher_len
+        );
     }
 
     #[test]
@@ -497,13 +500,7 @@ mod tests {
         )
         .unwrap();
         let wrong = vec![KeyInput::Vault { key: vec![1u8; 32] }];
-        match decrypt_range_to_file(
-            dir.path("a.tgce"),
-            0,
-            4,
-            wrong,
-            dir.path("out.bin"),
-        ) {
+        match decrypt_range_to_file(dir.path("a.tgce"), 0, 4, wrong, dir.path("out.bin")) {
             Err(BridgeError::SessionUnreadable { reason }) => {
                 assert!(reason.contains("integrity"), "{reason}")
             }
