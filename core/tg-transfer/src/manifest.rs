@@ -370,8 +370,7 @@ mod tests {
         let data = vec![1u8; 2000];
         let mut cursor = Cursor::new(data.clone());
         let planned = plan_from_reader(&mut cursor, 2000, 1000).unwrap();
-        let mut manifest =
-            from_planned("g", 2000, &hex(&Sha256::digest(&data)), &planned).unwrap();
+        let mut manifest = from_planned("g", 2000, &hex(&Sha256::digest(&data)), &planned).unwrap();
 
         let mut gapped = manifest.clone();
         gapped.parts[1].offset = 1500; // overlap with part 0
@@ -387,8 +386,7 @@ mod tests {
         let data = vec![3u8; 3000];
         let mut cursor = Cursor::new(data.clone());
         let planned = plan_from_reader(&mut cursor, 3000, 1000).unwrap();
-        let mut manifest =
-            from_planned("p", 3000, &hex(&Sha256::digest(&data)), &planned).unwrap();
+        let mut manifest = from_planned("p", 3000, &hex(&Sha256::digest(&data)), &planned).unwrap();
         assert_eq!(manifest.pending().len(), 3);
         assert_eq!(manifest.uploaded_bytes(), 0);
 
@@ -452,7 +450,9 @@ mod tests {
         let manifest = from_planned("s", 100, &hex(&Sha256::digest(&data)), &planned).unwrap();
         // Planning a 150-byte file with the same digest string must not be
         // accepted as the same source.
-        assert!(!manifest.source_matches(150, &hex(&Sha256::digest(&data))).unwrap());
+        assert!(!manifest
+            .source_matches(150, &hex(&Sha256::digest(&data)))
+            .unwrap());
     }
 
     #[test]
