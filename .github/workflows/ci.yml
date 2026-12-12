@@ -151,9 +151,15 @@ jobs:
       - name: Test count summary
         if: always()
         run: |
-          set -o pipefail
-          python3 "$GITHUB_WORKSPACE/ci/test_summary.py" "${CI_LOG_DIR}/test.log" \
-            | tee "${CI_LOG_DIR}/test-summary.log"
+          set -uo pipefail
+          LOG="${CI_LOG_DIR}/test.log"
+          OUT="${CI_LOG_DIR}/test-summary.log"
+          if [ -s "$LOG" ]; then
+            python3 "$GITHUB_WORKSPACE/ci/test_summary.py" "$LOG" | tee "$OUT"
+          else
+            echo "test.log is missing or empty at $LOG" | tee "$OUT"
+            exit 1
+          fi
 
       - name: Upload job logs
         if: always()
