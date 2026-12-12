@@ -198,6 +198,8 @@ mod tests {
     #[test]
     fn starting_a_stream_reports_a_loopback_url_and_the_real_size() {
         let (path, plain, vault) = temp_sealed("info", 200 * 1024);
+        // Keep a copy: the URL must be checked against the key that was passed.
+        let vault_for_check = vault.clone();
         let handle = open_stream(
             path.display().to_string(),
             "clip.mp4".into(),
@@ -211,8 +213,14 @@ mod tests {
         assert_eq!(info.port, info.port, "port is reported");
         assert_ne!(info.port, 0);
         assert_eq!(info.content_type, "video/mp4");
-        // The token is in the URL and is not the key material.
-        assert!(!info.url.contains(&format!("{:x}", 0x44)));
+        // The token is in the URL and is not the key material. Compare against
+        // the *whole* vault key: `format!("{:x}", 0x44)` was "44", two hex
+        // characters that a random base64url token contains about half the
+        // time, so that assertion failed roughly every other run (D-039).
+        let key_hex: String = vault_for_check.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!info.url.contains(&key_hex), "URL must not carry the key");
+        // The token has to be there at all, or the stream is unauthenticated.
+        assert!(info.url.len() > "http://127.0.0.1:1/v1/s/".len());
         handle.shutdown().unwrap();
         assert!(handle.is_closed());
         // Idempotent.
