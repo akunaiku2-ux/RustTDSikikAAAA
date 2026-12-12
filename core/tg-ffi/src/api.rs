@@ -150,12 +150,14 @@ pub async fn default_config_json() -> String {
 /// Kotlin cannot accidentally treat "failed" as "valid".
 #[export(async_runtime = "tokio")]
 pub fn parse_config_json(json: String) -> Result<AppConfigDto, BridgeError> {
-    let cfg: AppConfig = serde_json::from_str(&json).map_err(|e| BridgeError::InvalidConfiguration {
-        message: e.to_string(),
-    })?;
-    cfg.validate().map_err(|e| BridgeError::InvalidConfiguration {
-        message: e.to_string(),
-    })?;
+    let cfg: AppConfig =
+        serde_json::from_str(&json).map_err(|e| BridgeError::InvalidConfiguration {
+            message: e.to_string(),
+        })?;
+    cfg.validate()
+        .map_err(|e| BridgeError::InvalidConfiguration {
+            message: e.to_string(),
+        })?;
     Ok(AppConfigDto::from(cfg))
 }
 
@@ -194,9 +196,8 @@ pub fn validate_part(name: String, size: u64) -> Result<(), BridgeError> {
         name,
         size,
     };
-    tg_telegram::validate_part(&part).map_err(|e| BridgeError::InvalidArgument {
-        message: e.message,
-    })
+    tg_telegram::validate_part(&part)
+        .map_err(|e| BridgeError::InvalidArgument { message: e.message })
 }
 
 #[cfg(test)]
