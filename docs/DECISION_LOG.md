@@ -687,3 +687,72 @@ never contains a content key in the clear, and the app has no server-side copy.
 * Recovering a key bypasses slot lookup (`open_range_with_key`), because the
   recovered key is not a secret any slot accepts. That function is tested with
   a wrong key too, so it is not a bypass of authentication.
+
+## D-035 · Loopback streaming server: hand-written HTTP + capability token
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F7
+
+**Decision:** `tg-stream` implements the HTTP subset a media player needs
+(`GET`/`HEAD`, single `Range`, `Connection: close`) by hand, binds
+`127.0.0.1:0`, and guards every path with `/v1/s/<token>/<name>` where
+`<token>` is 32 random bytes per app session.
+
+**Why not `hyper`/`axum`:** the feature is ~100 lines of parsing and a few
+`Content-Range` headers. Those crates add a large tree to the shipped `.so`
+(measured: this whole crate costs **+102,016 B** of APK), and every dependency
+in a security-sensitive bridge has to be audited. The trade-off is that *we*
+own the protocol details, so the parser and the response writer are pure
+functions with 26 tests between them, and the socket layer is the only part
+that needs a real port (one test).
+
+**Why a token and not just loopback:** on Android, `127.0.0.1` is reachable by
+*every* app on the device. Binding to loopback localises the listener but does
+not authorise callers. The token is a capability: a URL that leaks grants
+access only while that server lives, so servers are short-lived and per-session.
+
+**Consequences accepted:**
+* No keep-alive: each range is a new connection and re-opens the file. Measured
+  cost is one `open` + one header parse per seek; a player seeking 10 times
+  pays it 10 times. A cache belongs behind the same `read_range` seam later.
+* Multi-range requests are ignored (full `200`). Legal, but a client asking for
+  three ranges gets the whole file.
+* `Content-Disposition` is sanitised by *dropping* quotes/backslashes/control
+  characters, which can change a displayed name. Cosmetic only: the app knows
+  the real name and passes it separately.
+
+## D-036 · Part manifests are content-addressed, not position-addressed
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F7
+
+**Decision:** every part carries `sha256(plaintext bytes)` and the file carries
+a whole-file digest; validation requires contiguous coverage of exactly
+`total_bytes`.
+
+**Why:** resume is the failure mode that costs users real money (re-uploading
+gigabytes) and real data (splicing two versions of an edited file). A
+position-only manifest cannot tell "part 7 of the old file" from "part 7 of the
+new one". With digests, `source_matches` answers the question before any bytes
+move, and a mismatch means start over rather than produce a corrupt file that
+looks complete.
+
+**Consequences:**
+* Planning reads the whole source once to hash it. For a 12 GB file that is one
+  extra pass over the data. It is I/O-bound and happens once per upload, which
+  is cheaper than the alternative (a corrupt upload the user discovers later).
+* A manifest is versioned (`TGPM` v1) and refuses a newer version, same rule as
+  the container header.
+* Zero-byte files get one zero-length part rather than an empty part list, so
+  the uploader has no special case.
+
+## D-037 · Range decryption hashes the header as stored, never a re-serialisation
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F7
+
+**Decision:** `tg_crypto::seek::OpenedHeader` keeps the **raw JSON bytes** and
+the AAD is computed from them.
+
+Recomputing `sha256(serde_json::to_vec(&header))` looks equivalent and is not: a
+file whose stored header has different whitespace would authenticate against
+the canonical form while the bytes on disk are different. That is a signature
+check that validates a document nobody read. A test rewrites the header with
+extra spaces and asserts the records now fail.
+
+**Cost:** the header bytes are held in memory (≤ 64 KiB) for as long as the
+server is open. Acceptable, and it is the same bytes that would be read anyway.

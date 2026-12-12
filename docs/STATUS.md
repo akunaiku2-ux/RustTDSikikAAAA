@@ -1,6 +1,6 @@
 # STATUS — TG Cloud
 
-_Updated: 2026-12-11 (session 1) · Phase: **F6 in progress (encryption container + Keystore landed)**_
+_Updated: 2026-12-11 (session 1) · Phase: **F7 in progress (streaming + manifests landed)**_
 
 ## ✅ GERBANG F0 — LULUS (with evidence)
 
@@ -279,11 +279,63 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F7 — Streaming + big-file transfer · **IN PROGRESS**
+
+Run **`48946596896` · 6/6 success** · commit `792f29e`.
+
+Measured `[HASIL-CI]`:
+- Rust tests **299** (from 235): `tg-stream` **40** new (was 1),
+  `tg-crypto` **+8** (`seek`), `tg-ffi` **+6** (`streaming`),
+  `tg-transfer` **+11** (`manifest`). `test-summary.log`, run 48946596896.
+- Kotlin JVM tests **19** (unchanged).
+- APK **24,144,771 B** (from 24,042,755; **+102,016 B** for the HTTP server,
+  range parser and stream token). Still far inside the 40 MiB budget.
+
+Landed `[HASIL-CI]`:
+1. **Seekable range decryption** (`tg-crypto::seek`): `decrypt_range` over any
+   `Read + Seek`. A 1 KiB read out of a 4 MiB object pulls the header and at
+   most two 64 KiB records — asserted by a counting reader, not assumed. The
+   AAD is computed from the **header bytes as stored**, not from a
+   re-serialisation; a test rewrites the JSON with different whitespace and
+   proves the file is rejected.
+2. **HTTP `Range` parser** (`tg-stream::range`): 11 tests over the awkward
+   cases — suffix ranges, clamped ends, an inverted range, `u64::MAX`,
+   multi-range ignored rather than half-served, garbage tolerated. Three
+   outcomes only: `200`, `206`, or `416` with the true size so a player can
+   recover from a stale seek.
+3. **Loopback server** (`tg-stream::{http,server,token}`): hand-written
+   HTTP/1.1, `GET`/`HEAD`, one request per connection, 8 KiB header cap.
+   Binds `127.0.0.1:0` and every path carries a 32-byte random **capability
+   token** compared in constant time — loopback alone is reachable by every app
+   on the device, so a token is the boundary, not the interface.
+4. **`StreamHandle` over the bridge**: `openStream(sealedPath, name, keys)` →
+   URL + port + content type, `shutdown()` idempotent. Bind happens before the
+   call returns, so a failure is a typed error rather than a URL that 400s.
+5. **Part manifests** (`tg-transfer::manifest`): content-addressed parts —
+   `sha256` per part plus a whole-file digest, contiguous-coverage validation,
+   `pending`/`uploaded_bytes`/`mark_uploaded`, and `source_matches` so a resume
+   cannot splice two different files. 11 tests including the exact-multiple,
+   one-byte and zero-byte boundaries.
+6. **On-device streaming self-test**: seal 300 KB → serve → two real HTTP range
+   requests through `HttpURLConnection` → compare bytes.
+
+**Not done in F7 (explicit):**
+- The uploader still does not *call* the manifest or `encrypt_file`; the
+  transfer engine is the next piece. Nothing claims files are encrypted yet.
+- No media-player integration (`MediaPlayer`/VLC intent) — the URL exists and
+  works, but no screen opens a player with it.
+- No HTTP keep-alive, no cache between ranges: every seek re-opens the file and
+  re-parses the header. Correct, measured, and slower than it needs to be.
+- `Range` with multiple ranges is ignored (full `200`), which is legal but
+  means a client asking for several ranges gets more bytes than it wanted.
+
 ## Next steps
 
-1. F6 remainder: recovery bundle, `DecryptCursor` wired into the transfer
-   engine, and the real on-device Keystore check.
-2. Then F7: encrypt on upload, decrypt on range reads, so the spec's promises
-   become the product's behaviour.
-3. F5 remainder (optional cleanup): `open_session_at` still opens a vault-key
+1. F7 remainder: wire `encrypt_file` + the part manifest into an uploader that
+   can resume, and open the streaming URL in an actual player.
+2. Then the operator surface (queue screen, pause/resume/cancel) on top of
+   `tg-transfer`'s state machine.
+3. F5/F6 device verification (`DEVICE_TEST_PLAN.md` rows 1, 19–22) — everything
+   device-level is still `[BELUM-DIVERIFIKASI]`.
+4. F5 remainder (optional cleanup): `open_session_at` still opens a vault-key
    path that sign-in does not use.
