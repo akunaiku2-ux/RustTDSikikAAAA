@@ -569,6 +569,8 @@ mod tests {
             "the older rename still lands on its own field"
         );
         assert_eq!(st.tombstone_count(), 1);
+        // The delete arrived first, so the late rename is the loser: the
+        // report must name the discarded side, not the one that won.
         assert!(st
             .conflicts
             .iter()
@@ -769,7 +771,8 @@ mod tests {
         st.apply(&Op::rename(stamp(3, 0, 2), fid(15), "two").unwrap())
             .unwrap();
         assert_eq!(st.conflicts.len(), 1);
-        st.prune_conflicts(stamp(2, 0, 1));
+        // Acknowledging up to the winning stamp clears it; anything newer stays.
+        st.prune_conflicts(stamp(3, 0, 2));
         assert!(st.conflicts.is_empty());
     }
 
