@@ -6,9 +6,10 @@ transfers, splitting, indexing, encryption, streaming, torrents — is written i
 **Rust**; the Android UI is a thin **Kotlin + Jetpack Compose (Material 3
 Expressive)** layer.
 
-> ⚠️ **Status: early bootstrap (F0).** This repository is being built in
-> phases. The only artifact so far is a skeleton debug APK produced by CI to
-> prove the build pipeline works. Do **not** trust it with your data.
+> ⚠️ **Status: F7 (streaming + part manifests).** Login, the sealed session
+> vault, the TGCE encryption container and loopback range streaming exist and
+> are covered by CI. **Upload/download are not wired yet**, so the app does not
+> move your files today — the only thing to try is the on-screen self-tests.
 > See [`docs/STATUS.md`](docs/STATUS.md) for the live phase status and evidence.
 
 ## Not affiliated with Telegram
@@ -20,18 +21,52 @@ as your only backup.
 
 ## Download
 
-Release APKs are attached to GitHub **Releases** (never committed to git):
+**There is no public release yet.** GitHub Releases stays empty until a signed
+build is published (`release.yml`, triggered by a `v*` tag, needs the four
+signing secrets from [`docs/SIGNING_SETUP.md`](docs/SIGNING_SETUP.md)). Until
+then the only downloadable APK is the **debug** build that CI produces on every
+green run.
 
-- Asset name: `telegram-cloud-drive-arm64-v8a-vX.Y.Z.apk` (+ `SHA256SUMS`)
-- **arm64-v8a only** — devices with 32-bit-only CPUs (including many older
-  Android TV boxes) are **not supported** (see
-  [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md)).
-- Verify the checksum before installing:
-  `sha256sum -c SHA256SUMS`
+### Option A — CI debug APK (no signing key needed)
 
-Installation: allow "install unknown apps" for your browser/file manager,
-verify SHA-256, then install. Updates must be signed with the same key as the
-previous install.
+1. Open **Actions → `ci` → the newest green run** for your branch:
+   <https://github.com/akunaiku2-ux/RustTDSikikAAAA/actions/workflows/ci.yml>
+2. Scroll to **Artifacts** and download **`tg-cloud-debug-arm64`**
+   (≈ 21 MB zip; it contains `app-debug.apk`, and artifacts expire after
+   14 days).
+3. Unzip it. On your phone, allow "install unknown apps" for your file manager,
+   then open the `.apk`.
+
+Or with the GitHub CLI:
+
+```bash
+gh run download --repo akunaiku2-ux/RustTDSikikAAAA \
+  --name tg-cloud-debug-arm64 --dir tgcloud-apk
+```
+
+Debug builds are signed with the CI runner's throwaway debug key, are
+**not** R8-minified, and **cannot be updated over** with a release build later —
+uninstall it first. The current debug APK is 24,144,771 bytes
+(`24,144,771 B`, APK Signature Scheme v2, arm64-v8a only).
+
+### Option B — signed release (after you create the signing key)
+
+Follow [`docs/SIGNING_SETUP.md`](docs/SIGNING_SETUP.md) (four repository
+secrets), then push a tag:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`release.yml` builds, verifies (ABI / 16 KB pages / signature / size / secret
+scan), writes `SHA256SUMS` and attaches
+`telegram-cloud-drive-arm64-v8a-v0.1.0.apk` to a GitHub Release.
+
+- **arm64-v8a only** — 32-bit-only CPUs (many older Android TV boxes) are
+  **not supported**; see [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
+- **Android 8.0+** (`minSdk 26`), targetSdk 37.
+- Verify the checksum first: `sha256sum -c SHA256SUMS`
+- Updates must be signed with the same key as the previous install.
 
 ## What it will do (planned, phased)
 

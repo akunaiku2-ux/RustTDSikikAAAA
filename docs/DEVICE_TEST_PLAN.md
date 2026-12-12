@@ -7,11 +7,67 @@ redact logs.
 
 ## 0. Prepare
 
+### 0a. Get the APK onto the phone (no PC needed)
+
+The APK lives in the CI artifact, which requires a GitHub login to download —
+so open GitHub **in the phone's browser**, sign in, then:
+`Actions` → `ci` → newest green run → **Artifacts** → `tg-cloud-debug-arm64`.
+The browser downloads a `.zip`; open it with the Files app and extract
+`app-debug.apk`.
+
+Alternative without touching the phone's browser: download on a computer, then
+
 ```bash
-adb devices
-adb install -r telegram-cloud-drive-arm64-v8a-vX.Y.Z.apk
+adb push app-debug.apk /sdcard/Download/
+```
+
+or send it to yourself (Drive/email/USB) — an APK is not a secret, but never
+send a *signed release with your own key's provenance claims* through a channel
+that alters files silently; verify the checksum after transfer instead:
+
+```bash
+# on the phone (Termux) or on the PC before pushing
+sha256sum app-debug.apk
+```
+
+### 0b. Allow the install
+
+Android 8+ blocks sideloading until you allow it per app: when you tap the APK,
+Android opens *Settings → Install unknown apps* and asks which app may install
+it — pick your file manager or browser. This is per-source and reversible.
+
+If Play Protect warns "unsafe app blocked", that is because the APK is not from
+Play. Tap **More details → Install anyway** *only* if you built it yourself or
+trust this repository; the warning is accurate about the provenance.
+
+### 0c. Install and confirm
+
+```bash
+adb devices                      # must list your phone (USB debugging on)
+adb install -r app-debug.apk      # -r: reinstall keeping data
 adb shell dumpsys package app.tgcloud.drive | grep -E "versionName|firstInstallTime"
 ```
+
+Or tap the APK in the Files app and choose **Install**.
+
+**Important:** the CI debug APK is signed with a throwaway key. A later *release*
+build cannot be installed over it — uninstall the debug build first
+(`adb uninstall app.tgcloud.drive`), which also deletes its data.
+
+### 0d. What you should see first
+
+The app opens on the login screen. Press the back button / use the home options
+until you reach the home screen with four self-test buttons:
+
+| Button | Expected result |
+|---|---|
+| Test encrypted session storage | `sealed session round-trip: OK (Keystore key)` |
+| Test file encryption (TGCE) | `TGCE: N record(s) … range matches plaintext` |
+| Test recovery bundle | `Recovery: 1 object(s) in bundle … matches original` |
+| Test range streaming (HTTP) | `HTTP video/mp4 · port … two ranges match (seek works)` |
+
+If a button reports "Keystore key unavailable", the device's keystore could not
+provide a key — that is a **real finding**, record it (row 19).
 
 ## 1. Cold start (< 2 s target on a mid-range phone)
 
