@@ -12,8 +12,6 @@
 // UniFFI's generated scaffolding contains `unsafe extern "C"` glue that we do
 // not author. All hand-written logic lives in `unsafe_code`-forbidden crates.
 
-use uniffi::export;
-
 pub mod api;
 
 uniffi::setup_scaffolding!();
@@ -22,12 +20,6 @@ pub use api::*;
 
 /// Bridge version (bumped on breaking UDL changes).
 pub const BRIDGE_VERSION: u32 = 1;
-
-/// Ping the Rust core from Kotlin. Returns the bridge version.
-#[export(async_runtime = "tokio")]
-pub async fn ping() -> u32 {
-    BRIDGE_VERSION
-}
 
 #[cfg(test)]
 mod tests {
