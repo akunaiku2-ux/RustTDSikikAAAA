@@ -29,7 +29,6 @@ pub async fn ping() -> u32 {
     BRIDGE_VERSION
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
