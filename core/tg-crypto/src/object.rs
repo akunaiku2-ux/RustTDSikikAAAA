@@ -174,6 +174,23 @@ pub fn open_range(
     open_range_with(&header, &header_bytes, blob, &content_key, offset, len)
 }
 
+/// Open a range with a **content key** already in hand.
+///
+/// Needed by recovery: a bundle hands back the content key, and the object's
+/// own slots no longer accept anything the caller has. Wrapping such a key in
+/// `KeyMaterial` would send `open_range` back through slot lookup and fail —
+/// which is exactly the bug the recovery test caught.
+pub fn open_range_with_key(
+    blob: &[u8],
+    content_key: &Key32,
+    offset: u64,
+    len: u64,
+) -> CoreResult<RangeRead> {
+    let (header_bytes, _) = split_blob(blob)?;
+    let header = ObjectHeader::from_bytes(&header_bytes)?;
+    open_range_with(&header, &header_bytes, blob, content_key, offset, len)
+}
+
 /// [`open_range`] with the header and content key already in hand.
 ///
 /// The cursor uses this so a per-window read does not reparse the header or
@@ -591,6 +608,19 @@ mod tests {
         blob = rebuilt;
         let err = open_all(&blob, &vault());
         assert!(err.is_err(), "a mutated header must not decrypt");
+    }
+
+    #[test]
+    fn a_content_key_opens_the_object_without_going_through_its_slots() {
+        let sealed = seal_with(b"recovered payload", 64 * 1024);
+        let header = open_header(&sealed.blob).unwrap();
+        let key = open_content_key(&header, &vault()).unwrap();
+        // Deliberately pass no KeyMaterial at all: only the raw content key.
+        let read = open_range_with_key(&sealed.blob, &key, 0, 17).unwrap();
+        assert_eq!(read.plaintext, b"recovered payload");
+        // A different key still fails, so this is not a bypass.
+        let wrong = Key32::from_bytes([0x99u8; 32]);
+        assert!(open_range_with_key(&sealed.blob, &wrong, 0, 17).is_err());
     }
 
     #[test]

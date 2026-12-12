@@ -721,9 +721,10 @@ pub fn recover_file_with_bundle(
     let header = tg_crypto::ObjectHeader::from_bytes(&header_bytes)?;
     let object_id = header_hash_hex(&header_bytes);
     let content_key = tg_crypto::recover_object(&bundle, &object_id, &bundle_passphrase)?;
-    let material = KeyMaterial::Vault(content_key);
     let len = header.plaintext_size.min(64 * 1024);
-    let read = open_range(&blob, &material, 0, len)?;
+    // The recovered key is used directly: the object's own slots only accept
+    // secrets this caller no longer has.
+    let read = tg_crypto::open_range_with_key(&blob, &content_key, 0, len)?;
     write_atomically(Path::new(&out_path), &read.plaintext)?;
     Ok(RangeResult {
         plaintext_bytes: read.plaintext.len() as u64,

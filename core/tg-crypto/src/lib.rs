@@ -61,8 +61,8 @@ pub use kdf::{
     MIN_PASSPHRASE_LEN,
 };
 pub use object::{
-    open_all, open_content_key, open_header, open_name, open_range, seal, split_blob,
-    DecryptCursor, RangeRead, SealRequest, SealedObject,
+    open_all, open_content_key, open_header, open_name, open_range, open_range_with_key, seal,
+    split_blob, DecryptCursor, RangeRead, SealRequest, SealedObject,
 };
 pub use recovery::{
     build as build_recovery_bundle, export_object, recover as recover_object, RecoveryBundle,
