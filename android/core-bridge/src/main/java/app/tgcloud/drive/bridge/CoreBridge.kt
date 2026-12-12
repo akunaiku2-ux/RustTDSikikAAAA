@@ -1,12 +1,8 @@
 package app.tgcloud.drive.bridge
 
-import app.tgcloud.drive.bridge.ffi.BridgeError
-import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.bridge.ffi.ClassificationDto
+import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.bridge.ffi.RangePlanDto
-import app.tgcloud.drive.bridge.ffi.classifyTelegramError
-import app.tgcloud.drive.bridge.ffi.coreStatus
-import app.tgcloud.drive.bridge.ffi.ping
 
 /**
  * Thin wrapper over the Rust core (UniFFI). No business logic lives in Kotlin
@@ -14,10 +10,15 @@ import app.tgcloud.drive.bridge.ffi.ping
  * forwards calls, so the Compose layer never touches `System.loadLibrary` or
  * the generated `ffi` package directly.
  *
- * The generated bindings (`app.tgcloud.drive.bridge.ffi.Bindings.kt`) are
+ * The generated bindings (`app.tgcloud.drive.bridge.ffi.tg_ffi.kt`) are
  * produced by `scripts/gen-kotlin-bindings.sh` from the same `uniffi` version
- * compiled into the .so; a mismatch fails loudly with "UniFFI API checksum
+ * compiled into the .so; a version skew fails loudly with "UniFFI API checksum
  * mismatch" rather than misbehaving silently.
+ *
+ * **Every call below is fully qualified on purpose.** Kotlin resolves a member
+ * function before a top-level import of the same name, so a bare `coreStatus()`
+ * inside `CoreBridge.coreStatus()` would recurse into itself instead of calling
+ * into Rust — a silent hang rather than a compile error.
  */
 object CoreBridge {
     /** Bridge ABI version; must match tg-ffi BRIDGE_VERSION. */
@@ -41,8 +42,8 @@ object CoreBridge {
             loadError = null
         } catch (t: Throwable) {
             nativeLoaded = false
-            // Message only: load failures are never credentials, and the UI
-            // needs something to show on devices where the ABI is wrong.
+            // Message only: load failures never carry credentials, and the UI
+            // needs something to show on devices with an unsupported ABI.
             loadError = t.message ?: t::class.java.simpleName
         }
     }
@@ -54,38 +55,27 @@ object CoreBridge {
      * Returns the bridge version reported by Rust, or null when the native
      * library could not be loaded at all (e.g. unsupported ABI).
      */
-    suspend fun ping(): Int? {
+    suspend fun ping(): UInt? {
         if (!ensureLoaded()) return null
-        return ping()
+        return app.tgcloud.drive.bridge.ffi.`ping`()
     }
 
     /** Core status for the home screen; null when the core is unavailable. */
     suspend fun coreStatus(): CoreStatus? {
         if (!ensureLoaded()) return null
-        return try {
-            coreStatus()
-        } catch (e: BridgeError) {
-            // core_status takes no inputs today; surface rather than hide a
-            // contract break.
-            loadError = e.message
-            null
-        }
+        return app.tgcloud.drive.bridge.ffi.`coreStatus`()
     }
 
     /** Byte-range → download-iterator settings, computed in Rust. */
-    suspend fun rangePlan(offset: Long, length: Long, fileSize: Long): RangePlanDto? {
+    suspend fun rangePlan(offset: ULong, length: ULong, fileSize: ULong): RangePlanDto? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.rangePlan(
-            offset.toULong(),
-            length.toULong(),
-            fileSize.toULong(),
-        )
+        return app.tgcloud.drive.bridge.ffi.`rangePlan`(offset, length, fileSize)
     }
 
-    /** Map a Telegram error (code + name + optional value) onto the retry policy vocabulary. */
+    /** Map a Telegram error onto the retry-policy vocabulary used in Rust. */
     suspend fun classifyTelegramError(code: Int, name: String, value: UInt?): ClassificationDto? {
         if (!ensureLoaded()) return null
-        return classifyTelegramError(code, name, value)
+        return app.tgcloud.drive.bridge.ffi.`classifyTelegramError`(code, name, value)
     }
 
     private fun ensureLoaded(): Boolean {
