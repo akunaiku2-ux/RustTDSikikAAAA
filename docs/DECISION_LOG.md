@@ -487,3 +487,47 @@ a real row written through `SessionStore::put` and re-read through the bridge.
 Kotlin trap recorded: UniFFI generates `BridgeException` as a **sealed value
 class object**, so `catch (e: BridgeException)` does not compile; the wrapper
 catches `Exception` (the generated `@Throws` already narrows the contract).
+
+### D-029 · Login flow: rules in Rust, steps in Kotlin, and no fake progress
+
+F5 starts with the login path (phone → code → 2FA). The split is the same one
+used everywhere else: **decisions in Rust, rendering in Kotlin**.
+
+`core/tg-telegram/src/login.rs`
+* `validate_phone` normalises to E.164 (`+<digits>`, 6–15 digits). It accepts
+  the shapes people actually paste (spaces, dashes, brackets) and **consumes**
+  the ITU `00` prefix, so `0062…` and `+62…` are the same number. It refuses a
+  national number instead of guessing a country code — a wrong guess would send
+  someone else's code to a stranger's phone.
+* `normalize_code` trims formatting but only accepts 5–7 digits, so a pasted
+  phone number fails before a network round trip.
+* `validate_password` rejects only the empty string (a UI bug); it does not
+  judge password strength, because Telegram accepts whatever the user set.
+* `LoginSession` enforces step order by construction: `submit_code` without a
+  prior `request_code` is a typed `LoginFailure`, never a panic. After a failed
+  2FA attempt the **fresh** `PasswordToken` is kept, because Telegram rotates
+  the SRP salts and the old token can never succeed.
+* Every failure maps onto the existing `ErrorKind` vocabulary
+  (`transient|rate-limit|permanent|auth`), so retry policy is unchanged.
+
+Bridge (`core/tg-ffi/src/api.rs`): `check_phone` and `check_login_code` return
+an `InputCheck { ok, normalized, reason }`. A rejected value returns
+`normalized = ""` and a reason that **never echoes the input** (tested), so the
+UI cannot accidentally present unvalidated text as if it were canonical.
+
+Kotlin (`ui/LoginScreen.kt`): a plain `LoginUi` data class + `advanceLogin`
+function, unit-tested on the JVM. **Deliberate limitation, surfaced in the UI
+text itself:** the network steps (`request_login_code`, `sign_in`,
+`check_password`) are compiled and type-checked against grammers 0.12 but are
+not yet driven from Kotlin, so the screen says "needs the live connection (not
+wired yet)" rather than faking a "code sent". A fake success here would be the
+single most misleading thing this app could show.
+
+grammers 0.12 facts established by reading the pinned docs (not guessed):
+`SignInError`, `LoginToken` and `PasswordToken` live in
+`grammers_client::client`, not the crate root; `InvocationError::Dropped` and
+`::Authentication` are tuple variants; `PasswordToken::hint()` is the only
+safe field to display.
+
+Evidence: run `48926280206` — 6/6 green, `tg-telegram` **84 tests** (login +6),
+APK **22,265,371 B**; `:app:testDebugUnitTest` runs the 10 JVM tests.

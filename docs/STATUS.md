@@ -168,8 +168,28 @@ Landed `[HASIL-CI]`:
    UI shows the true number. Database failures are typed, never a silent zero.
    Run `48923984666` 6/6 green; gate `gate-f4-sessions`; APK **22,240,667 B**.
 
-**Still open in F4:** login flow (phone → code → 2FA) through the bridge,
-upload job control, and Compose screens beyond home. No Telegram network call has been made yet; every
+**Still open in F4:** upload job control and Compose screens beyond home.
+
+### F5 — Login · **IN PROGRESS** (core + validation landed)
+
+Run `48926280206` · gates `gate-f5-login-core`, `gate-f5-login-ui`.
+
+Landed `[HASIL-CI]`:
+1. **Login core** (`tg-telegram::login`, D-029): phone/code/password validation,
+   ordered `LoginSession` over grammers 0.12 (`request_login_code` → `sign_in` →
+   `check_password`), typed failures; 6 new tests (`tg-telegram` **84 total**).
+2. **Bridge validation** (`check_phone`, `check_login_code`): `InputCheck`
+   records so Compose never re-implements the rules; rejected input is never
+   echoed back.
+3. **Login screen** (`ui/LoginScreen.kt`): phone → code → 2FA with JVM-tested
+   state machine (5 tests). The screen states plainly that the network step is
+   not wired yet.
+
+**Not yet done (F5 remainder):** drive `LoginSession` from Kotlin (needs a
+runtime-owned `SenderPoolRunner` the bridge can hold), persist the sealed
+session after a successful login, and show the account id on home. Nothing here
+has touched live Telegram: every network claim stays `[BELUM-DIVERIFIKASI]`
+until `docs/DEVICE_TEST_PLAN.md` row 1 is run on a device. No Telegram network call has been made yet; every
 device-level claim remains `[BELUM-DIVERIFIKASI]`.
 
 ## Next steps
