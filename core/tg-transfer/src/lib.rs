@@ -13,6 +13,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod manifest;
+
+pub use manifest::{
+    from_planned, plan_from_reader, plan_parts, PartEntry, PartManifest, PlannedPart,
+    MANIFEST_VERSION, MAX_PART_BYTES,
+};
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use tg_core_types::{CoreError, CoreResult};
