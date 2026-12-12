@@ -5,6 +5,10 @@ import app.tgcloud.drive.bridge.ffi.ClassificationDto
 import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.bridge.ffi.InputCheck
 import app.tgcloud.drive.bridge.ffi.RangePlanDto
+import app.tgcloud.drive.bridge.ffi.SessionHandle
+import app.tgcloud.drive.bridge.ffi.SessionKeys
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -51,6 +55,13 @@ object CoreBridge {
         databasePath = File(context.filesDir, "tgcloud.db").absolutePath
         loadNative()
     }
+
+    /**
+     * The database path the core was given, or empty when [initialize] has not
+     * run. Exposed (not secret) so screens can pass the *same* path to vault /
+     * session calls instead of guessing one.
+     */
+    fun databasePathOrEmpty(): String = databasePath ?: ""
 
     fun loadNative() {
         if (nativeLoaded) return
@@ -117,6 +128,43 @@ object CoreBridge {
     fun checkPhone(raw: String): InputCheck? {
         if (!ensureLoaded()) return null
         return app.tgcloud.drive.bridge.ffi.`checkPhone`(raw)
+    }
+
+    /**
+     * Key the sealed session is stored under.
+     *
+     * Stable per install and deliberately **not** the phone number: the row is
+     * written before login completes, and a phone number would change on
+     * re-login and leak user data into the database filename.
+     */
+    @Volatile
+    var accountKey: String = "local-default"
+        private set
+
+    /**
+     * Open the long-lived Telegram session, restoring the sealed session when
+     * one exists. Runs on [Dispatchers.IO] because the Rust side is
+     * synchronous by design (see `core/tg-ffi/src/session.rs`).
+     *
+     * Returns null when the core is unavailable or no database path was set.
+     * A failure is kept in [loadError] rather than thrown, so the UI can show
+     * it; callers must treat null as "no session", never as "logged out".
+     */
+    suspend fun openSession(keys: SessionKeys): SessionHandle? =
+        withContext(Dispatchers.IO) {
+            if (!ensureLoaded()) return@withContext null
+            val path = databasePath ?: return@withContext null
+            try {
+                app.tgcloud.drive.bridge.ffi.`openSessionAt`(path, keys, accountKey)
+            } catch (e: Exception) {
+                loadError = e.message
+                null
+            }
+        }
+
+    /** Invalidate the account key (logout); the stored row stays until purged. */
+    fun resetAccountKey() {
+        accountKey = "local-default"
     }
 
     /** Validate a login code locally, before any network round trip. */

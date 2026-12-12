@@ -7,7 +7,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -23,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tgcloud.drive.bridge.CoreBridge
 import app.tgcloud.drive.bridge.ffi.CoreStatus
+import app.tgcloud.drive.bridge.ffi.SessionKeys
 import app.tgcloud.drive.ui.LoginScreen
 import app.tgcloud.drive.ui.TgCloudTheme
 
@@ -61,6 +64,8 @@ class MainActivity : ComponentActivity() {
 fun HomeScreen(modifier: Modifier = Modifier) {
     var status by remember { mutableStateOf<CoreStatus?>(null) }
     var probed by remember { mutableStateOf(false) }
+    var vaultText by remember { mutableStateOf("") }
+    var vaultBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
@@ -84,6 +89,42 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             text = coreStatusLine(status, probed),
             style = MaterialTheme.typography.labelLarge
         )
+
+        // Device probe for the sealed-session path. The key is generated here
+        // on purpose: this button proves the Rust vault round trip works on
+        // the device's own storage. It is NOT the production key path, which
+        // must supply a Keystore-unwrapped key (docs/ENCRYPTION_SPEC.md).
+        Button(
+            enabled = !vaultBusy,
+            onClick = {
+                vaultBusy = true
+                vaultText = ""
+                val path = CoreBridge.databasePathOrEmpty()
+                val keys = SessionKeys(
+                    apiId = 1,
+                    apiHash = "device-probe-not-a-real-hash",
+                    sealKey = ByteArray(32) { (it * 7 + 3).toByte() },
+                )
+                val ok = app.tgcloud.drive.bridge.ffi.`sealRoundTrip`(
+                    path,
+                    keys,
+                    "vault-probe",
+                )
+                vaultText = if (ok) {
+                    "sealed session round-trip: OK"
+                } else {
+                    "sealed session round-trip: FAILED"
+                }
+                vaultBusy = false
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (vaultBusy) "Checking vault…" else "Test encrypted session storage")
+        }
+
+        if (vaultText.isNotEmpty()) {
+            Text(text = vaultText, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
