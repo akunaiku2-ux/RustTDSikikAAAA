@@ -177,11 +177,13 @@ pub fn open_session_at(
         });
     }
     let vault = keys.vault(&db_path, &account_id)?;
-    let db_session = Arc::new(vault.open_session(tg_telegram::unix_now_ms()).map_err(|e| {
-        BridgeError::SessionUnreadable {
-            reason: e.to_string(),
-        }
-    })?);
+    let db_session = Arc::new(
+        vault
+            .open_session(tg_telegram::unix_now_ms())
+            .map_err(|e| BridgeError::SessionUnreadable {
+                reason: e.to_string(),
+            })?,
+    );
     let pool = tg_telegram::grammers::SenderPool::new(Arc::clone(&db_session), keys.api_id);
     let login = LoginSession::new(tg_telegram::grammers::Client::new(pool.handle));
 
