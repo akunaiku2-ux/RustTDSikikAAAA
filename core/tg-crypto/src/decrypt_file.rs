@@ -25,7 +25,7 @@
 //!        decrypt -> plaintext -> write
 //! ```
 //!
-//! `tg_crypto::seek::decrypt_range` already does the hard part (record
+//! `crate::seek::decrypt_range` already does the hard part (record
 //! alignment, AAD, nonce derivation); this module supplies the file handle, the
 //! window loop, and the two things a real download needs:
 //!
@@ -46,8 +46,9 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use crate::seek::{decrypt_range, decrypt_range_with_header, read_header, OpenedHeader};
+use crate::Key32;
 use tg_core_types::{CoreError, CoreResult};
-use tg_crypto::seek::{decrypt_range, decrypt_range_with_header, read_header, OpenedHeader};
 
 /// Plaintext bytes decrypted per inner request.
 ///
@@ -88,7 +89,7 @@ pub fn sealed_file_info(sealed_path: &str) -> CoreResult<SealedFileInfo> {
     Ok(SealedFileInfo {
         plaintext_bytes: header.plaintext_size,
         sealed_bytes,
-        records: tg_crypto::record_count(header),
+        records: crate::record_count(header),
         chunk_size: header.chunk_size,
         header_len: opened.wire_len,
     })
@@ -101,7 +102,7 @@ pub fn sealed_file_info(sealed_path: &str) -> CoreResult<SealedFileInfo> {
 pub fn decrypt_file_streaming(
     sealed_path: &str,
     out_path: &str,
-    content_key: &tg_crypto::Key32,
+    content_key: &Key32,
     window_bytes: u64,
 ) -> CoreResult<u64> {
     decrypt_file_streaming_verified(sealed_path, out_path, content_key, window_bytes, None)
@@ -115,7 +116,7 @@ pub fn decrypt_file_streaming(
 pub fn decrypt_file_streaming_verified(
     sealed_path: &str,
     out_path: &str,
-    content_key: &tg_crypto::Key32,
+    content_key: &Key32,
     window_bytes: u64,
     expected_sha256: Option<&str>,
 ) -> CoreResult<u64> {
@@ -124,10 +125,10 @@ pub fn decrypt_file_streaming_verified(
             "window size must be greater than zero".into(),
         ));
     }
-    if window_bytes > tg_crypto::seek::MAX_RANGE_READ_BYTES {
+    if window_bytes > crate::seek::MAX_RANGE_READ_BYTES {
         return Err(CoreError::InvalidArgument(format!(
             "window size {window_bytes} exceeds the {}-byte range cap",
-            tg_crypto::seek::MAX_RANGE_READ_BYTES
+            crate::seek::MAX_RANGE_READ_BYTES
         )));
     }
     let mut source = open(sealed_path)?;
@@ -138,14 +139,7 @@ pub fn decrypt_file_streaming_verified(
     let partial = partial_path(out);
     // A stale partial from an interrupted run must not be appended to.
     let _ = std::fs::remove_file(&partial);
-    let written = write_windows(
-        &mut source,
-        &opened,
-        content_key,
-        &partial,
-        total,
-        window_bytes,
-    );
+    let written = write_windows(&mut source, &opened, content_key, &partial, total, window_bytes);
 
     match written {
         Ok(hash) => {
@@ -172,15 +166,14 @@ pub fn decrypt_file_streaming_verified(
 fn write_windows(
     source: &mut File,
     opened: &OpenedHeader,
-    content_key: &tg_crypto::Key32,
+    content_key: &Key32,
     partial: &Path,
     total: u64,
     window_bytes: u64,
 ) -> CoreResult<String> {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    let out_file =
-        File::create(partial).map_err(|e| io_error("create", &partial.display().to_string(), e))?;
+    let out_file = File::create(partial).map_err(|e| io_error("create", &partial.display().to_string(), e))?;
     let mut writer = BufWriter::new(out_file);
     let mut offset = 0u64;
     // The header is parsed once and reused: re-reading it per window would be
@@ -216,11 +209,7 @@ fn write_windows(
         .flush()
         .map_err(|e| io_error("flush", &partial.display().to_string(), e))?;
     drop(writer);
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn partial_path(out: &Path) -> std::path::PathBuf {
@@ -243,8 +232,7 @@ fn io_error(what: &str, path: &str, e: std::io::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tg_crypto::Key32;
-
+    
     struct TempDir(std::path::PathBuf);
 
     impl TempDir {
@@ -283,18 +271,20 @@ mod tests {
     /// rest of the codebase does (D-031: vault key != content key).
     fn sealed(dir: &TempDir, name: &str, plain: &[u8], chunk: u32) -> (String, Key32) {
         let path = dir.path(name);
-        let sealed = tg_crypto::seal(tg_crypto::SealRequest {
+        let sealed = crate::seal(crate::SealRequest {
             name: "payload.bin",
             mime: None,
             plaintext: plain,
             chunk_size: Some(chunk),
-            key_material: vec![tg_crypto::KeyMaterial::Vault(key())],
+            key_material: vec![crate::KeyMaterial::Vault(key())],
         })
         .unwrap();
         std::fs::write(&path, &sealed.blob).unwrap();
-        let content_key =
-            tg_crypto::open_content_key(&sealed.header, &tg_crypto::KeyMaterial::Vault(key()))
-                .unwrap();
+        let content_key = crate::open_content_key(
+            &sealed.header,
+            &crate::KeyMaterial::Vault(key()),
+        )
+        .unwrap();
         (path, content_key)
     }
 
@@ -406,7 +396,7 @@ mod tests {
         let plain = vec![6u8; 40_000];
         let (path, content_key) = sealed(&dir, "h.tgce", &plain, 64 * 1024);
         let out = dir.path("out.bin");
-        let digest = tg_crypto::sha256_hex(&plain).to_uppercase();
+        let digest = crate::sha256_hex(&plain).to_uppercase();
         decrypt_file_streaming_verified(
             &path,
             &out,
@@ -440,7 +430,7 @@ mod tests {
             &path,
             &out,
             &content_key,
-            tg_crypto::seek::MAX_RANGE_READ_BYTES + 1
+            crate::seek::MAX_RANGE_READ_BYTES + 1
         )
         .is_err());
     }
