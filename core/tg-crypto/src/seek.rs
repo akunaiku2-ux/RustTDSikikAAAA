@@ -18,15 +18,31 @@ use crate::object::RangeRead;
 use crate::{nonce_prefix, CoreError, CoreResult, Key32, ObjectHeader, TAG_LEN};
 use std::io::{Read, Seek, SeekFrom};
 
-/// Read just the header from a reader.
+/// A header as stored on the wire.
 ///
-/// Returns the header and the number of header bytes on the wire
-/// (`4 + json_len`), because every record offset is measured from there.
-pub fn read_header<R: Read>(reader: &mut R) -> CoreResult<(ObjectHeader, u64)> {
+/// The **raw JSON bytes** are kept, because the AAD binds `sha256(header_json)`
+/// exactly as written. Re-serialising to recompute that hash looks equivalent
+/// and is not: a file whose stored header has different whitespace would then
+/// be accepted (its records would authenticate against the canonical form)
+/// even though the bytes a reader sees are not the bytes the writer signed.
+#[derive(Debug, Clone)]
+pub struct OpenedHeader {
+    pub header: ObjectHeader,
+    /// Header JSON exactly as stored.
+    pub raw: Vec<u8>,
+    /// `4 + raw.len()`: where the first record starts.
+    pub wire_len: u64,
+}
+
+/// Read just the header from a reader.
+pub fn read_header<R: Read + Seek>(reader: &mut R) -> CoreResult<OpenedHeader> {
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| CoreError::InvalidArgument(format!("seek to header: {e}")))?;
     let mut len_bytes = [0u8; 4];
-    reader.read_exact(&mut len_bytes).map_err(|e| {
-        CoreError::InvalidArgument(format!("blob shorter than its length prefix: {e}"))
-    })?;
+    reader
+        .read_exact(&mut len_bytes)
+        .map_err(|e| CoreError::InvalidArgument(format!("blob shorter than its length prefix: {e}")))?;
     let json_len = u32::from_le_bytes(len_bytes) as usize;
     if json_len > crate::MAX_HEADER_BYTES {
         return Err(CoreError::InvalidArgument(format!(
@@ -34,12 +50,16 @@ pub fn read_header<R: Read>(reader: &mut R) -> CoreResult<(ObjectHeader, u64)> {
             crate::MAX_HEADER_BYTES
         )));
     }
-    let mut json = vec![0u8; json_len];
-    reader.read_exact(&mut json).map_err(|e| {
-        CoreError::InvalidArgument(format!("blob truncated inside the header: {e}"))
-    })?;
-    let header = ObjectHeader::from_bytes(&json)?;
-    Ok((header, 4 + json_len as u64))
+    let mut raw = vec![0u8; json_len];
+    reader
+        .read_exact(&mut raw)
+        .map_err(|e| CoreError::InvalidArgument(format!("blob truncated inside the header: {e}")))?;
+    let header = ObjectHeader::from_bytes(&raw)?;
+    Ok(OpenedHeader {
+        header,
+        wire_len: 4 + json_len as u64,
+        raw,
+    })
 }
 
 /// Decrypt `[offset, offset+len)` from a seekable TGCE reader.
@@ -56,8 +76,9 @@ pub fn decrypt_range<R: Read + Seek>(
     offset: u64,
     len: u64,
 ) -> CoreResult<RangeRead> {
-    let (header, header_len) = read_header(reader)?;
-    decrypt_range_with_header(reader, content_key, &header, header_len, offset, len)
+    // `read_header` rewinds, so this is safe to call repeatedly on one handle.
+    let opened = read_header(reader)?;
+    decrypt_range_with_header(reader, content_key, &opened, offset, len)
 }
 
 /// [`decrypt_range`] when the header is already parsed (a server that keeps
@@ -65,11 +86,11 @@ pub fn decrypt_range<R: Read + Seek>(
 pub fn decrypt_range_with_header<R: Read + Seek>(
     reader: &mut R,
     content_key: &Key32,
-    header: &ObjectHeader,
-    header_len: u64,
+    opened: &OpenedHeader,
     offset: u64,
     len: u64,
 ) -> CoreResult<RangeRead> {
+    let header = &opened.header;
     if offset > header.plaintext_size {
         return Err(CoreError::InvalidArgument("offset past end of file".into()));
     }
@@ -82,17 +103,11 @@ pub fn decrypt_range_with_header<R: Read + Seek>(
         });
     }
 
-    // Recompute the header hash from the bytes on the wire: the AAD binds it,
-    // so a seekable reader must hash exactly what was stored.
-    let header_bytes = header.to_bytes()?;
-    if header_bytes.len() as u64 != header_len - 4 {
-        return Err(CoreError::Integrity(
-            "header serialisation does not match its on-disk length".into(),
-        ));
-    }
-    let hash = header_hash(&header_bytes);
+    // Hash the bytes that are actually on disk. This is the whole reason
+    // `OpenedHeader` carries `raw`.
+    let hash = header_hash(&opened.raw);
     let prefix = nonce_prefix(header)?;
-    let layout = RecordLayout::new(header, header_bytes.len())?;
+    let layout = RecordLayout::new(header, opened.raw.len())?;
     let range = header.sizing()?.map_plaintext_range(offset, len)?;
 
     let first_index = range.first_chunk;
@@ -241,12 +256,11 @@ mod tests {
     fn the_header_is_parsed_once_and_reused_across_ranges() {
         let (blob, key) = sealed(512 * 1024, 64 * 1024);
         let mut reader = Cursor::new(blob.clone());
-        let (header, header_len) = read_header(&mut reader).unwrap();
+        let opened = read_header(&mut reader).unwrap();
         let mut total = 0u64;
         for offset in [0u64, 100_000, 400_000] {
             let read =
-                decrypt_range_with_header(&mut reader, &key, &header, header_len, offset, 100)
-                    .unwrap();
+                decrypt_range_with_header(&mut reader, &key, &opened, offset, 100).unwrap();
             total += read.plaintext.len() as u64;
         }
         assert_eq!(total, 300);
@@ -275,9 +289,7 @@ mod tests {
         let wrong = Key32::from_bytes([0x77u8; 32]);
         let mut cursor = Cursor::new(blob);
         match decrypt_range(&mut cursor, &wrong, 0, 100) {
-            Err(CoreError::Integrity(msg)) => {
-                assert!(msg.contains("failed authentication"), "{msg}")
-            }
+            Err(CoreError::Integrity(msg)) => assert!(msg.contains("failed authentication"), "{msg}"),
             other => panic!("expected Integrity, got {other:?}"),
         }
     }
@@ -286,10 +298,7 @@ mod tests {
     fn the_eof_contract_matches_the_in_memory_api() {
         let (blob, key) = sealed(1000, 64 * 1024);
         let mut cursor = Cursor::new(blob);
-        assert!(
-            decrypt_range(&mut cursor, &key, 1001, 10).is_err(),
-            "past EOF"
-        );
+        assert!(decrypt_range(&mut cursor, &key, 1001, 10).is_err(), "past EOF");
         let clamped = decrypt_range(&mut cursor, &key, 995, 100).unwrap();
         assert_eq!(clamped.plaintext.len(), 5);
         let empty = decrypt_range(&mut cursor, &key, 1000, 10).unwrap();
@@ -297,19 +306,36 @@ mod tests {
     }
 
     #[test]
-    fn a_header_that_does_not_reserialise_identically_is_rejected() {
-        // Hand-built header whose JSON is not what serde would emit for it
-        // (extra whitespace). The AAD is over the bytes on the wire, so a lazy
-        // "re-serialise and hash" would accept a file whose records were bound
-        // to different bytes.
+    fn the_header_hash_comes_from_disk_bytes_not_a_reserialisation() {
+        // Rewrite the stored header JSON with extra whitespace and leave the
+        // records untouched. The AAD binds the *original* bytes, so:
+        //  * a reader that hashes what it read must reject the file, and
+        //  * a reader that "helpfully" re-serialises and hashes that would
+        //    accept it, which is the bug this test exists to prevent.
         let (blob, key) = sealed(10_000, 64 * 1024);
         let len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-        let messy = format!("  {}", String::from_utf8_lossy(&blob[4..4 + len]));
+        let original = String::from_utf8(blob[4..4 + len].to_vec()).unwrap();
+        let messy = format!(" {original} ");
         let mut tampered = Vec::new();
         tampered.extend_from_slice(&(messy.len() as u32).to_le_bytes());
         tampered.extend_from_slice(messy.as_bytes());
         tampered.extend_from_slice(&blob[4 + len..]);
         let mut cursor = Cursor::new(tampered);
-        assert!(decrypt_range(&mut cursor, &key, 0, 10).is_err());
+        match decrypt_range(&mut cursor, &key, 0, 10) {
+            Err(CoreError::Integrity(_)) => {}
+            other => panic!("expected Integrity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_handle_serves_many_ranges_without_rewinding_by_the_caller() {
+        // The server keeps a file open and calls this repeatedly; it must not
+        // depend on the caller's current position.
+        let (blob, key) = sealed(300 * 1024, 64 * 1024);
+        let mut cursor = Cursor::new(blob);
+        for offset in [250_000u64, 0, 100_000, 0, 299_000] {
+            let read = decrypt_range(&mut cursor, &key, offset, 50).unwrap();
+            assert_eq!(read.plaintext.len(), 50, "at {offset}");
+        }
     }
 }

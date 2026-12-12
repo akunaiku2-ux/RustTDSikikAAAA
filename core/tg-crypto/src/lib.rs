@@ -69,7 +69,7 @@ pub use recovery::{
     build as build_recovery_bundle, export_object, recover as recover_object, RecoveryBundle,
     BUNDLE_FORMAT, BUNDLE_VERSION,
 };
-pub use seek::{decrypt_range, decrypt_range_with_header, read_header};
+pub use seek::{decrypt_range, decrypt_range_with_header, read_header, OpenedHeader};
 pub use slots::{
     unwrap_content_key, wrap_content_key, KeyMaterial, SlotKind, WrappedSlot, WRAPPED_SLOT_LEN,
 };

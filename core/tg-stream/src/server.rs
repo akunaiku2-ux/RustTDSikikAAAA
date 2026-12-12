@@ -244,8 +244,7 @@ fn header_end(buffer: &[u8]) -> Option<usize> {
 /// lifetime of the request.
 struct OpenEntity {
     file: std::fs::File,
-    header: tg_crypto::ObjectHeader,
-    header_len: u64,
+    opened: tg_crypto::seek::OpenedHeader,
     plaintext_len: u64,
     key: tg_crypto::Key32,
 }
@@ -259,8 +258,7 @@ impl OpenEntity {
         let read = tg_crypto::decrypt_range_with_header(
             &mut self.file,
             &self.key,
-            &self.header,
-            self.header_len,
+            &self.opened,
             offset,
             len,
         )
@@ -271,12 +269,11 @@ impl OpenEntity {
 
 fn open_entity(file: &ServableFile) -> Result<OpenEntity, String> {
     let mut handle = std::fs::File::open(&file.sealed_path).map_err(|e| format!("open: {e}"))?;
-    let (header, header_len) = tg_crypto::read_header(&mut handle).map_err(|e| e.to_string())?;
+    let opened = tg_crypto::read_header(&mut handle).map_err(|e| e.to_string())?;
     Ok(OpenEntity {
         file: handle,
-        plaintext_len: header.plaintext_size,
-        header,
-        header_len,
+        plaintext_len: opened.header.plaintext_size,
+        opened,
         key: file.content_key.clone(),
     })
 }
