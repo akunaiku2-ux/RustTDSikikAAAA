@@ -247,12 +247,27 @@ impl PartManifest {
     }
 
     /// Record a successful upload.
+    ///
+    /// **A part that already has a message id is never overwritten.** The id is
+    /// the only record that bytes reached Telegram; a retry bug that re-uploaded
+    /// a part and overwrote its id would orphan the original message and, worse,
+    /// hide the fact that the uploader uploaded a part twice. Re-marking the
+    /// same id is a no-op (idempotent); a *different* id is an error.
     pub fn mark_uploaded(&mut self, index: u32, message: i64) -> CoreResult<()> {
         let part = self
             .parts
             .iter_mut()
             .find(|p| p.index == index)
             .ok_or_else(|| CoreError::NotFound(format!("part {index} is not in this manifest")))?;
+        match part.message {
+            Some(existing) if existing == message => return Ok(()),
+            Some(existing) => {
+                return Err(CoreError::InvalidArgument(format!(
+                    "part {index} was already uploaded as message {existing};                      refusing to replace it with {message}"
+                )))
+            }
+            None => {}
+        }
         part.message = Some(message);
         Ok(())
     }
@@ -401,9 +416,21 @@ mod tests {
             Err(CoreError::NotFound(_))
         ));
 
-        // Idempotent: uploading twice just updates the id.
-        manifest.mark_uploaded(1, 501).unwrap();
-        assert_eq!(manifest.parts[1].message, Some(501));
+        // Idempotent for the *same* id: a retry that re-marks is harmless.
+        manifest.mark_uploaded(1, 500).unwrap();
+        assert_eq!(manifest.parts[1].message, Some(500));
+
+        // But a different id must be refused: overwriting would orphan the
+        // message that actually holds the bytes and hide a double upload.
+        assert!(matches!(
+            manifest.mark_uploaded(1, 501),
+            Err(CoreError::InvalidArgument(_))
+        ));
+        assert_eq!(
+            manifest.parts[1].message,
+            Some(500),
+            "the original message id must survive a bogus re-mark"
+        );
     }
 
     #[test]
