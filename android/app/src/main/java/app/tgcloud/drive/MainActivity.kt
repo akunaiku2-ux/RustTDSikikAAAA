@@ -33,6 +33,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Point the core at this app's private database before any UI reads
+        // status; the session count comes from there, not from Kotlin state.
+        CoreBridge.initialize(applicationContext)
         setContent {
             TgCloudTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->

@@ -1,8 +1,10 @@
 package app.tgcloud.drive.bridge
 
+import android.content.Context
 import app.tgcloud.drive.bridge.ffi.ClassificationDto
 import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.bridge.ffi.RangePlanDto
+import java.io.File
 
 /**
  * Thin wrapper over the Rust core (UniFFI). No business logic lives in Kotlin
@@ -34,6 +36,21 @@ object CoreBridge {
     var loadError: String? = null
         private set
 
+    /**
+     * Absolute path of the app database, set once from the Activity.
+     *
+     * The core never guesses a location: Rust is given exactly the path Kotlin
+     * chose, so backup/clear-data behaviour is the platform's, not ours.
+     */
+    @Volatile
+    private var databasePath: String? = null
+
+    /** Point the core at the app's database (call from Application/Activity). */
+    fun initialize(context: Context) {
+        databasePath = File(context.filesDir, "tgcloud.db").absolutePath
+        loadNative()
+    }
+
     fun loadNative() {
         if (nativeLoaded) return
         try {
@@ -60,10 +77,27 @@ object CoreBridge {
         return app.tgcloud.drive.bridge.ffi.`ping`()
     }
 
-    /** Core status for the home screen; null when the core is unavailable. */
+    /**
+     * Core status for the home screen; null when the core is unavailable.
+     *
+     * When a database path has been supplied the real session count is read
+     * from it. A database error is *not* flattened into "0 sessions": the last
+     * status error is kept in [loadError] so the UI can say what went wrong.
+     */
     suspend fun coreStatus(): CoreStatus? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.`coreStatus`()
+        val path = databasePath ?: return app.tgcloud.drive.bridge.ffi.`coreStatus`()
+        return try {
+            app.tgcloud.drive.bridge.ffi.`coreStatusAt`(path)
+        } catch (e: Exception) {
+            // `BridgeException` is a sealed *value* class in the generated
+            // bindings, so it cannot be caught by its own name; the declared
+            // throws already excluded everything else.
+            loadError = e.message
+            // Fall back to the status without a count; the string stays honest
+            // because the UI appends the stored message.
+            app.tgcloud.drive.bridge.ffi.`coreStatus`()
+        }
     }
 
     /** Byte-range → download-iterator settings, computed in Rust. */
