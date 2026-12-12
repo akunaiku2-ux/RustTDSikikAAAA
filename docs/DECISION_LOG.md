@@ -792,3 +792,62 @@ can. `[BELUM-DIVERIFIKASI]` was the honest label, and it was right.
 
 **Still unproven:** whether *this* build fixes it. That needs the same device
 test again; nothing in CI can confirm it.
+
+## D-039 · Second device report: JNA was the desktop JAR, and an `Error` escaped the guards
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F7 · **Label:** `[HASIL-PERANGKAT]`
+
+**What happened (screenshot, 2026-12-13 00:31).** The D-038 build no longer
+force-closed on **Continue** — it showed the red message *"Rust core is not
+loaded, so the number cannot be checked."* Instead, **Diagnostics & self-tests**
+force-closed. So D-038 fixed the threading crash and exposed a second, older bug
+underneath it.
+
+**Root cause, proven from the APK itself.** The apk-verify report for run
+`49003004325` lists what the APK contained:
+
+```
+lib/arm64-v8a/libtg_ffi.so            ✓ present
+lib/arm64-v8a/libjnidispatch.so       ✗ ABSENT
+com/sun/jna/darwin-aarch64/libjnidispatch.jnilib
+com/sun/jna/win32-x86-64/jnidispatch.dll
+com/sun/jna/aix-ppc/libjnidispatch.a
+```
+
+`net.java.dev.jna:jna:5.19.1` was declared **without `@aar`**, so Gradle
+resolved the **desktop JAR**, which ships dispatch libraries for macOS, Windows
+and AIX — not Android. UniFFI's generated Kotlin finds the Rust library through
+JNA, so the second half of the load had nothing to load.
+
+**Why the two symptoms differed.** `System.loadLibrary("tg_ffi")` genuinely
+succeeds (`libtg_ffi.so` is in the APK), so `nativeLoaded` became `true`. JNA's
+failure only appears on the *first generated call*, as
+`UnsatisfiedLinkError` — which is an **`Error`**, not an `Exception`.
+
+* `CoreBridge.checkPhone` already caught `Throwable` (added for D-038) → **red
+  message, no crash.** That is the screenshot.
+* `CoreBridge.coreStatus` caught only `Exception` → the `Error` escaped the
+  `LaunchedEffect` in `HomeScreen` → **force close.** That is the second symptom.
+
+**Fix:**
+1. `implementation("net.java.dev.jna:jna:5.19.1@aar")` — the AAR carries
+   `lib/arm64-v8a/libjnidispatch.so` and the Android Java code.
+2. Every bridge entry point catches `Throwable` (16 of 16 ffi call sites),
+   records the **class name** as well as the message, and drops `nativeLoaded`
+   on a link error so the status line cannot claim "loaded" while failing.
+3. `guardedStep` wraps each diagnostics self-test: a diagnostics screen that can
+   kill the process fails at its only job.
+4. **CI now fails if the APK lacks `libtg_ffi.so` or `libjnidispatch.so`, or if
+   it contains desktop JNA dispatch libraries.** This is the check that would
+   have caught the bug before it ever reached a phone.
+5. The raw `loadError` is rendered on the diagnostics screen, so the next
+   failure is readable without `adb`.
+
+**Verified:** run `49005150278` — APK now contains
+`lib/arm64-v8a/libjnidispatch.so` (1,802,224 B) and **no** `com/sun/jna/darwin|win32|aix`
+entries; APK 23,609,930 B (was 24,144,795, −534,865: desktop natives out,
+one Android dispatch in). Kotlin tests 19 → **23**, including four that assert a
+`guardedStep` survives `UnsatisfiedLinkError`, a *messageless* `Error`, and
+`OutOfMemoryError`.
+
+**Still unproven:** that the app now loads the core on the user's phone.
+`[BELUM-DIVERIFIKASI]` until that device runs it.

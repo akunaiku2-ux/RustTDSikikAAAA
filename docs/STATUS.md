@@ -279,6 +279,27 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F7.2 — Second device run: JNA packaged as the desktop jar
+
+**`[HASIL-PERANGKAT]`** 2026-12-13: D-038's build no longer crashed on
+**Continue** — it showed *"Rust core is not loaded"* instead — but
+**Diagnostics & self-tests** force-closed.
+
+Two bugs, one root cause (**D-039**). `jna` was resolved as the **desktop JAR**,
+so the APK contained `com/sun/jna/{darwin,win32,aix}/…` and **no
+`lib/arm64-v8a/libjnidispatch.so`**. `System.loadLibrary("tg_ffi")` succeeded;
+the first generated call then failed with `UnsatisfiedLinkError` — an `Error`.
+`checkPhone` caught `Throwable` (red message, no crash); `coreStatus` caught only
+`Exception` (process death).
+
+Fixed: `jna@aar`; all 16 bridge call sites catch `Throwable` and record the
+class name; `nativeLoaded` drops on a link error; `guardedStep` protects every
+self-test; the raw `loadError` is shown on screen; and **apk-verify now hard-fails
+if `libjnidispatch.so` is missing or desktop JNA natives are present**.
+
+Run **`49005150278`** · **6/6 success** · APK **23,609,930 B** · Kotlin **23**
+tests (4 new). Device verification still `[BELUM-DIVERIFIKASI]`.
+
 ### F7.1 — First real-device run: one crash found and fixed
 
 **`[HASIL-PERANGKAT]`** 2026-12-11: CI debug APK installed on the user's phone.

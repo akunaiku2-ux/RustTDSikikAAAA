@@ -385,6 +385,14 @@ object CoreBridge {
      */
     private fun recordFailure(what: String, t: Throwable) {
         loadError = "$what: ${t.javaClass.name}: ${t.message ?: "(no message)"}"
+        // A link error means the process *has* `libtg_ffi.so` but cannot reach
+        // it — JNA's own dispatch library was missing from the APK. Leaving
+        // `nativeLoaded` true would make the status line claim "loaded" while
+        // every call fails, which is precisely the kind of lying status this
+        // app is supposed to avoid (D-039).
+        if (t is UnsatisfiedLinkError || t is ExceptionInInitializerError) {
+            nativeLoaded = false
+        }
     }
 
     /**
