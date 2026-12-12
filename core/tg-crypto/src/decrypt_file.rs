@@ -331,7 +331,7 @@ mod tests {
         // meaningful, and the bigger files use windows that still straddle
         // record boundaries.
         let tiny: Vec<u8> = (0..97u32).map(|i| (i * 11 % 251) as u8).collect();
-        let (tiny_path, tiny_key) = sealed(&dir, "tiny.tgce", &tiny, 1024);
+        let (tiny_path, tiny_key) = sealed(&dir, "tiny.tgce", &tiny, 64 * 1024);
         let tiny_out = dir.path("tiny-out.bin");
         decrypt_file_streaming(&tiny_path, &tiny_out, &tiny_key, 1).unwrap();
         assert_eq!(std::fs::read(&tiny_out).unwrap(), tiny, "window 1");
