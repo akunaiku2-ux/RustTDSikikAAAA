@@ -226,13 +226,9 @@ pub fn unwrap_content_key(slot: &WrappedSlot, material: &KeyMaterial) -> CoreRes
         (SlotKind::Vault, KeyMaterial::Vault(vault)) => {
             crate::kdf::derive_from_vault_key(vault, salt)?
         }
-        (SlotKind::Passphrase, KeyMaterial::Passphrase(pass)) => crate::kdf::derive_content_key(
-            pass,
-            salt,
-            slot.m_cost_kib,
-            slot.t_cost,
-            slot.p_cost,
-        )?,
+        (SlotKind::Passphrase, KeyMaterial::Passphrase(pass)) => {
+            crate::kdf::derive_content_key(pass, salt, slot.m_cost_kib, slot.t_cost, slot.p_cost)?
+        }
         _ => {
             return Err(CoreError::InvalidArgument(
                 "wrong kind of secret for this slot".into(),
@@ -300,7 +296,9 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(text: &str) -> CoreResult<Vec<u8>> {
     if text.len() % 2 != 0 {
-        return Err(CoreError::InvalidArgument("hex string has odd length".into()));
+        return Err(CoreError::InvalidArgument(
+            "hex string has odd length".into(),
+        ));
     }
     let mut out = Vec::with_capacity(text.len() / 2);
     let bytes = text.as_bytes();

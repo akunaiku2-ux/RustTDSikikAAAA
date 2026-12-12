@@ -6,8 +6,7 @@
 //! scan, no extra round trip to Telegram.
 
 use crate::{
-    base64_encode, nonce_prefix, sha256_hex, CoreError, CoreResult, ObjectHeader, Key32,
-    TAG_LEN,
+    base64_encode, nonce_prefix, sha256_hex, CoreError, CoreResult, Key32, ObjectHeader, TAG_LEN,
 };
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -148,9 +147,7 @@ pub fn decrypt_record(
     record: &[u8],
 ) -> CoreResult<Vec<u8>> {
     if record.len() < TAG_LEN {
-        return Err(CoreError::Integrity(
-            "record shorter than its tag".into(),
-        ));
+        return Err(CoreError::Integrity("record shorter than its tag".into()));
     }
     let cipher = XChaCha20Poly1305::new_from_slice(key.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("bad key length".into()))?;
@@ -199,9 +196,7 @@ pub fn record_count(header: &ObjectHeader) -> u64 {
     if header.plaintext_size == 0 {
         0
     } else {
-        header
-            .plaintext_size
-            .div_ceil(u64::from(header.chunk_size))
+        header.plaintext_size.div_ceil(u64::from(header.chunk_size))
     }
 }
 
@@ -220,7 +215,8 @@ mod tests {
     #[test]
     fn a_record_round_trips_and_is_bound_to_its_index() {
         let hash = [7u8; 32];
-        let ct = encrypt_record(&key(), &prefix(), AadMode::HeaderBound, &hash, 5, b"hello").unwrap();
+        let ct =
+            encrypt_record(&key(), &prefix(), AadMode::HeaderBound, &hash, 5, b"hello").unwrap();
         assert_eq!(
             decrypt_record(&key(), &prefix(), AadMode::HeaderBound, &hash, 5, &ct).unwrap(),
             b"hello"
@@ -249,8 +245,15 @@ mod tests {
     #[test]
     fn any_single_bit_flip_fails_closed_without_partial_plaintext() {
         let hash = [0u8; 32];
-        let ct = encrypt_record(&key(), &prefix(), AadMode::HeaderBound, &hash, 0, &[0xAB; 64])
-            .unwrap();
+        let ct = encrypt_record(
+            &key(),
+            &prefix(),
+            AadMode::HeaderBound,
+            &hash,
+            0,
+            &[0xAB; 64],
+        )
+        .unwrap();
         for byte in 0..ct.len() {
             let mut broken = ct.clone();
             broken[byte] ^= 0x01;

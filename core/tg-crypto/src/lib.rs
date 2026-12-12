@@ -64,8 +64,7 @@ pub use object::{
     SealedObject,
 };
 pub use slots::{
-    unwrap_content_key, wrap_content_key, KeyMaterial, SlotKind, WrappedSlot,
-    WRAPPED_SLOT_LEN,
+    unwrap_content_key, wrap_content_key, KeyMaterial, SlotKind, WrappedSlot, WRAPPED_SLOT_LEN,
 };
 
 /// Magic string at the start of the serialised header.
@@ -220,10 +219,7 @@ impl ObjectHeader {
             )));
         }
         if self.plaintext_sha256.len() != 64
-            || !self
-                .plaintext_sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit())
+            || !self.plaintext_sha256.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(CoreError::InvalidArgument(
                 "plaintext_sha256 must be 64 hex characters".into(),

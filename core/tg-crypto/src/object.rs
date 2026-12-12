@@ -114,15 +114,21 @@ pub fn seal(request: SealRequest<'_>) -> CoreResult<SealedObject> {
 /// Split a blob into its header bytes and the record area.
 pub fn split_blob(blob: &[u8]) -> CoreResult<(Vec<u8>, &[u8])> {
     if blob.len() < 4 {
-        return Err(CoreError::InvalidArgument("blob shorter than its length prefix".into()));
+        return Err(CoreError::InvalidArgument(
+            "blob shorter than its length prefix".into(),
+        ));
     }
     let len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
     if len > crate::MAX_HEADER_BYTES {
-        return Err(CoreError::InvalidArgument("header length prefix too large".into()));
+        return Err(CoreError::InvalidArgument(
+            "header length prefix too large".into(),
+        ));
     }
     let end = 4 + len;
     if blob.len() < end {
-        return Err(CoreError::InvalidArgument("blob truncated inside the header".into()));
+        return Err(CoreError::InvalidArgument(
+            "blob truncated inside the header".into(),
+        ));
     }
     Ok((blob[4..end].to_vec(), &blob[end..]))
 }
@@ -196,7 +202,11 @@ pub fn open_range(
             index,
             &records[start..end],
         )?;
-        let skip = if chunk == 0 { range.plaintext_skip as usize } else { 0 };
+        let skip = if chunk == 0 {
+            range.plaintext_skip as usize
+        } else {
+            0
+        };
         let take = (len as usize - out.len()).min(plaintext.len().saturating_sub(skip));
         out.extend_from_slice(&plaintext[skip..skip + take]);
     }
@@ -253,7 +263,11 @@ pub fn open_all(blob: &[u8], material: &KeyMaterial) -> CoreResult<(Vec<u8>, Str
         ));
     }
     let name = open_name(&header, material)?;
-    Ok((read.plaintext, name, header.mime.clone().unwrap_or_default()))
+    Ok((
+        read.plaintext,
+        name,
+        header.mime.clone().unwrap_or_default(),
+    ))
 }
 
 /// Recover the file name.
@@ -322,7 +336,10 @@ mod tests {
         assert_eq!(header.slots.len(), 1);
         // But not the name.
         let raw = String::from_utf8_lossy(&sealed.blob[..200]).to_string();
-        assert!(!raw.contains("q4.xlsx"), "name leaked into the header: {raw}");
+        assert!(
+            !raw.contains("q4.xlsx"),
+            "name leaked into the header: {raw}"
+        );
         // And a wrong key cannot recover it.
         let wrong = KeyMaterial::Vault(Key32::from_bytes([0x22u8; 32]));
         assert!(open_name(&header, &wrong).is_err());
@@ -331,7 +348,15 @@ mod tests {
     #[test]
     fn chunk_size_boundaries_round_trip_exactly() {
         let chunk = 64 * 1024usize;
-        for size in [0usize, 1, chunk - 1, chunk, chunk + 1, 3 * chunk, 3 * chunk + 7] {
+        for size in [
+            0usize,
+            1,
+            chunk - 1,
+            chunk,
+            chunk + 1,
+            3 * chunk,
+            3 * chunk + 7,
+        ] {
             let plaintext: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
             let sealed = seal_with(&plaintext, chunk as u32);
             let (bytes, _, _) = open_all(&sealed.blob, &vault()).unwrap();
