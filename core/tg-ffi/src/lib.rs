@@ -15,12 +15,14 @@
 pub mod api;
 pub mod encryption;
 pub mod session;
+pub mod streaming;
 
 uniffi::setup_scaffolding!();
 
 pub use api::*;
 pub use encryption::*;
 pub use session::*;
+pub use streaming::*;
 
 /// Bridge version (bumped on breaking UDL changes).
 pub const BRIDGE_VERSION: u32 = 1;

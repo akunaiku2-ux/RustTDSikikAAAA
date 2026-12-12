@@ -16,6 +16,7 @@ tg-telegram = { path = "../tg-telegram", version = "0.1.0" }
 tg-botpool = { path = "../tg-botpool", version = "0.1.0" }
 tg-store = { path = "../tg-store", version = "0.1.0" }
 tg-crypto = { path = "../tg-crypto", version = "0.1.0" }
+tg-stream = { path = "../tg-stream", version = "0.1.0" }
 # Only for the `Connection` type in signatures; the bundled SQLite itself comes
 # from tg-store, so no second copy of the C library is added.
 rusqlite.workspace = true

@@ -283,7 +283,7 @@ pub fn file_sha256(path: String) -> Result<String, BridgeError> {
 /// slot is an Argon2id run, so vault keys come first. Returning the first
 /// success (not a list of failures) is what the caller wants; if none works we
 /// report the *last* error, which for a single-secret call is the real one.
-fn open_with_any<T>(
+pub(crate) fn open_with_any<T>(
     materials: &[KeyMaterial],
     mut attempt: impl FnMut(&KeyMaterial) -> tg_core_types::CoreResult<T>,
 ) -> Result<T, BridgeError> {
@@ -306,7 +306,7 @@ fn open_with_any<T>(
     Err(last.unwrap_or_else(|| invalid("no key material supplied")))
 }
 
-fn to_material(keys: &[KeyInput]) -> Result<Vec<KeyMaterial>, BridgeError> {
+pub(crate) fn to_material(keys: &[KeyInput]) -> Result<Vec<KeyMaterial>, BridgeError> {
     if keys.is_empty() {
         return Err(invalid("at least one key is required"));
     }
