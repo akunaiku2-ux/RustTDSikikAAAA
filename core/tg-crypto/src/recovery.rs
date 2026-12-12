@@ -65,12 +65,23 @@ pub struct RecoveryBundle {
 }
 
 impl RecoveryBundle {
+    /// Sort objects by id (the canonical order used by both the check and the
+    /// file).
+    ///
+    /// This matters for correctness, not cosmetics: the `check` covers the
+    /// object list, so a bundle whose discovery order differed would otherwise
+    /// produce a different check for identical content — a real bug found by
+    /// `the_json_is_stable_for_the_same_input` before it could reach a user.
+    fn canonicalise(&mut self) {
+        self.objects.sort_by(|a, b| a.object_id.cmp(&b.object_id));
+    }
+
     /// Serialise deterministically (field order fixed by serde, objects sorted
     /// by id) so two exports of the same data produce the same bytes modulo
     /// `created_at_ms`.
     pub fn to_json(&self) -> CoreResult<String> {
         let mut sorted = self.clone();
-        sorted.objects.sort_by(|a, b| a.object_id.cmp(&b.object_id));
+        sorted.canonicalise();
         serde_json::to_string_pretty(&sorted)
             .map_err(|e| CoreError::InvalidArgument(format!("bundle serialise: {e}")))
     }
@@ -126,11 +137,18 @@ impl RecoveryBundle {
     }
 
     /// The digest the `check` field must equal for `passphrase`.
+    ///
+    /// Order-independent by construction: the list is canonicalised first, so
+    /// a bundle parsed from a file (already sorted) and one built in memory in
+    /// discovery order agree.
     fn expected_check(&self, passphrase: &str) -> CoreResult<String> {
+        let mut canonical = self.clone();
+        canonical.canonicalise();
+        let objects = &canonical.objects;
         // Use the bundle's own KDF parameters. The salt is derived from the
         // object list, so moving slots between bundles changes the answer.
         let mut material = String::new();
-        for object in &self.objects {
+        for object in objects {
             material.push_str(&object.object_id);
             material.push('|');
         }
@@ -145,7 +163,7 @@ impl RecoveryBundle {
         let mut hasher = Sha256::new();
         hasher.update(b"tgce-recovery-check-v1");
         hasher.update(key.as_bytes());
-        for object in &self.objects {
+        for object in objects {
             hasher.update(object.object_id.as_bytes());
             for slot in &object.slots {
                 hasher.update(slot.blob_hex.as_bytes());
@@ -207,6 +225,7 @@ pub fn build(
         objects,
         check: String::new(),
     };
+    bundle.canonicalise();
     bundle.check = bundle.expected_check(passphrase)?;
     bundle.validate()?;
     Ok(bundle)
