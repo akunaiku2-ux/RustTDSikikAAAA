@@ -17,26 +17,24 @@ jobs:
       - name: Does the committed lock cover the whole workspace?
         working-directory: core
         run: |
-          echo "committed lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages, $(wc -l < Cargo.lock) lines"
-          echo "grammers entries in committed lock: $(grep -c 'grammers' Cargo.lock || true)"
+          echo "committed lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages"
+          echo "grammers entries in committed lock: $(grep -c grammers Cargo.lock || true)"
           if cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
             echo "LOCK_STATE: current"
           else
-            echo "LOCK_STATE: STALE (committed lock does not match manifests)"
+            echo "LOCK_STATE: STALE"
           fi
-          cp Cargo.lock /tmp/committed.lock
           cargo generate-lockfile
-          echo "regenerated lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages, $(wc -l < Cargo.lock) lines"
-          echo "grammers entries after regeneration:"
+          echo "regenerated lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages"
+          echo "grammers packages after regeneration:"
           grep -A1 '^name = "grammers' Cargo.lock || true
-          echo "chrono pulled in by:"
-          python3 - <<'PY'
+          echo "chrono is pulled in by:"
+          python3 - <<'PYEOF'
 import re
-txt=open('Cargo.lock').read()
-for b in txt.split('[[package]]'):
-    if re.search(r'^\s*"chrono[",]', b, re.M):
-        m=re.search(r'name = "([^"]+)"',b); v=re.search(r'version = "([^"]+)"',b)
+txt = open('Cargo.lock').read()
+for block in txt.split('[[package]]'):
+    if re.search(r'^\s*"chrono[",]', block, re.M):
+        m = re.search(r'name = "([^"]+)"', block)
+        v = re.search(r'version = "([^"]+)"', block)
         print("  ", m.group(1), v.group(1) if v else "")
-PY
-      - name: Summary
-        run: echo "probe complete"
+PYEOF
