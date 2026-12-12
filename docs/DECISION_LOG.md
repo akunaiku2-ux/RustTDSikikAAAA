@@ -296,3 +296,50 @@ class of drift D-020 was about — the advisory is therefore recorded as
 must be re-checked once the refreshed lock is authoritative.
 Status: non-blocking warning until F7, same policy as D-017, and it must be
 re-verified with `cargo tree -i chrono` on a lock-only build before F7 exit.
+
+### D-022 · Index sync: HLC + field-level LWW, and what a "conflict" actually is
+
+Implemented in `tg-index` (`hlc`, `oplog`), `[HASIL-CI]` run `48907403928`
+(6/6 jobs, `tg-index` = 30 tests: 11 HLC, 17 oplog, 2 integration).
+
+**Clock:** `(ms: u48, counter: u16, device: u64)` — total order is
+`(ms, counter, device)`. `tick()` follows physical time while it advances and
+falls back to the counter when it does not (frozen clock, NTP jump backwards,
+timezone change); a full counter borrows the next millisecond instead of
+stalling. `observe()` keeps the local clock strictly ahead of anything seen,
+which is what preserves causality across devices. Property-tested: 5,000
+random wall-clock jumps (including backwards) never produce a non-monotonic
+stamp; range exhaustion is an error, never a wrap.
+
+**State:** per-field LWW. Two devices renaming *different* fields of one file
+must both survive; only same-field cross-device writes are conflict candidates.
+
+**What counts as a conflict (learned the hard way — 5 tests failed first):**
+1. Overwriting a value established by `create` is **not** a conflict, it is
+   ordinary editing.
+2. A `create` that arrives **late** is not a conflict either: it only fills
+   fields that are still empty, so it cannot clobber a rename that happened
+   earlier in HLC order. (The first implementation reported it and produced a
+   bogus conflict on every fresh device.)
+3. A delete shadows only fields it is actually **newer** than; a delete cannot
+   "shadow" a rename that won after it.
+4. Delete-wins discards concurrent edits — that is the spec's choice — so the
+   discarded value is reported with its stamp and value, never just dropped.
+
+**Honest limitation (documented in the module, not hidden):** the *state* is
+order-independent and idempotent (property-tested over shuffled replays and a
+120-op storm from 3 devices), but the *conflict list* is best-effort and can
+differ between devices depending on what each actually saw. Two devices can
+converge to identical files while reporting different counts.
+
+**Rejected:** `chrono`/`jiff` timestamps for ordering. A phone clock is not a
+consensus mechanism; HLC is ~120 lines and testable, and the property tests
+above are the evidence.
+
+### D-023 · Where `tg-index` stops on purpose
+
+`tg-index` is pure: no SQLite, no network, no clock of its own. Persistence
+(the log rows in `tg-store`), fsck against the channel, and the merge UI are
+deliberately **not** here yet. This keeps the merge rules testable on any host
+and keeps `tg-store` free of sync logic. Next F3 steps listed in
+`docs/STATUS.md`.

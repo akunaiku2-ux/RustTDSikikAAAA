@@ -111,9 +111,26 @@ committed `Cargo.lock` was stale — it omitted `tg-spike` and all 8
 `grammers-*` crates. Lock is now 286 packages and CI hard-fails if that
 regresses.
 
+**Index sync (increment 3)** — run `48907403928` `[HASIL-CI]` success,
+`tg-index` **30 tests** (11 HLC + 17 oplog + 2 integration):
+9. **HLC** (`tg-index::hlc`): `(ms, counter, device)` total order; survives
+   frozen/backwards clocks (property test over 5,000 random jumps), counter
+   exhaustion borrows the next millisecond, range exhaustion errors instead of
+   wrapping.
+10. **Oplog + LWW state** (`tg-index::oplog`): validated ops (untrusted wire
+    input rejected: unknown fields, field/kind mismatch, bad tombstone value,
+    nil file id), field-level last-writer-wins, tombstones, conflict reports,
+    incremental cursor (`missing`). Property-tested for idempotency and
+    order-independent convergence (shuffled replay + 120-op storm on 3 devices).
+
+Real bugs found by these tests and fixed (D-022): a late `create` was being
+reported as a conflict on every fresh device; a delete "shadowed" older
+renames; two fixtures used the nil UUID and a clock that started before the op
+it raced with.
+
 Still to do in F3: live `TgClient` over `SenderPool`/`Client` (upload,
-download range, delete), upload/download engine wiring, oplog/index
-(`tg-index` HLC snapshot+log).
+download range, delete), upload/download engine wiring, and persisting the
+oplog into `tg-store`.
 
 ## Next steps
 
