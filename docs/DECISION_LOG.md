@@ -531,3 +531,46 @@ safe field to display.
 
 Evidence: run `48926280206` — 6/6 green, `tg-telegram` **84 tests** (login +6),
 APK **22,265,371 B**; `:app:testDebugUnitTest` runs the 10 JVM tests.
+
+### D-030 · The session runtime lives in Rust; the bridge is synchronous
+
+The live client must stay wired for the whole app session, which means
+something has to keep polling `SenderPoolRunner`. Two options were evaluated:
+
+| Option | Verdict |
+|---|---|
+| Export an async function that drives the runner | **Rejected.** UniFFI requires exported futures to be `Send + 'static`; its `tokio` integration wraps them in `async_compat::Compat`, which only resolves when the polling thread is a tokio thread. Kotlin's dispatcher is not. The failure would be a device-only hang with no CI signal. |
+| Rust owns a `tokio::runtime` and exports **sync** functions | **Chosen.** Kotlin calls from `Dispatchers.IO`; the UI thread never blocks; CI can compile and test everything. |
+
+Consequences that are now encoded, not remembered:
+* `SessionHandle` (UniFFI object) owns the runtime, the `DbSession` and the
+  login driver. The runtime is built **before** the runner is spawned and is
+  never dropped early — dropping it kills the runner and every later call
+  blocks forever. There is a comment at that exact line because it is the
+  easiest mistake in the file.
+* Teardown is `shutdown()`, not `close()`: UniFFI generates its own `close()`
+  for every object, and a second one is a Kotlin "conflicting overloads"
+  error. `shutdown` is idempotent and flushes pending session writes first.
+* Calls after `shutdown` return `InvalidArgument { "session is closed" }`, never
+  a panic.
+* `SessionKeys { api_id, api_hash, seal_key }` is the only secret input. Its
+  `Debug` prints the id and key **length** only (tested), and nothing ever
+  returns it.
+* The account id comes from `user.raw.id()` — the `User` that
+  `sign_in`/`check_password` already return. No extra network round trip, and
+  an authorisation that yields no id is an **error**: an empty key would merge
+  two accounts into one database row.
+* No `Drop` impl on `SessionKeys`: UniFFI lifts records through `Clone` and
+  rejects manual-`Drop` types in that position. The bytes are short-lived
+  (copied into the vault's `SealKey`), which is the property that matters.
+
+Object types bring generated code the crate did not need before: the cleaner
+requires `androidx.annotation` (added to `core-bridge`). This only appears once
+the bridge exposes an object — a plain function API never triggers it.
+
+**Proven by CI, not by a phone:** the vault round trip (`seal → store →
+load → compare`) runs against a real SQLite file in `tg-ffi` tests, and a
+**wrong key reported as `unsealed: false`, not as "no session"** — the
+distinction that keeps a corrupt row from looking like a fresh install.
+Device-only work remains the Keystore wrap itself (`docs/ENCRYPTION_SPEC.md`),
+which is wired in F6.

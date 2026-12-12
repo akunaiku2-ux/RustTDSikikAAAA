@@ -185,9 +185,23 @@ Landed `[HASIL-CI]`:
    state machine (5 tests). The screen states plainly that the network step is
    not wired yet.
 
-**Not yet done (F5 remainder):** drive `LoginSession` from Kotlin (needs a
-runtime-owned `SenderPoolRunner` the bridge can hold), persist the sealed
-session after a successful login, and show the account id on home. Nothing here
+4. **Session runtime in Rust** (D-030): `SessionHandle` owns a tokio runtime,
+   the `DbSession` and the login driver; the bridge exports synchronous calls
+   (`open_session_at`, `request_login_code`, `submit_login_code`,
+   `submit_password`, `flush_session`, `shutdown`) that Kotlin runs on
+   `Dispatchers.IO`. `SessionKeys` never prints its secret halves.
+   Run `48931353414` 6/6 green; APK **23,748,483 B** (+1.48 MB for the
+   grammers pool + tokio threads).
+5. **Vault probe on the home screen**: a button performs a real
+   seal → store → load round trip in the app's own database, so a device test
+   can prove the storage path without any Telegram account.
+6. **6 new Rust tests + 4 JVM contract tests** (seal round trip, wrong key
+   reported as "not unsealed", closed-handle behaviour, key-length contract).
+
+**Not yet done (F5 remainder):** restrict `open_session_at`'s unlock path to the
+runtime-owned `LoginSession` and drop the now-dead sign-in branch, wire the
+Android Keystore so the seal key is device-wrapped (F6), and run
+`docs/DEVICE_TEST_PLAN.md` row 1. Nothing here
 has touched live Telegram: every network claim stays `[BELUM-DIVERIFIKASI]`
 until `docs/DEVICE_TEST_PLAN.md` row 1 is run on a device. No Telegram network call has been made yet; every
 device-level claim remains `[BELUM-DIVERIFIKASI]`.
