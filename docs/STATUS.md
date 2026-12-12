@@ -163,9 +163,13 @@ Landed `[HASIL-CI]`:
    "unavailable" line. A bridge/ABI mismatch is shown loudly, never hidden.
 4. **JVM tests** (`CoreStatusTextTest`) run in CI under `:app:testDebugUnitTest`.
 
-**Still open in F4:** session store wiring into `core_status` (count > 0),
-login flow (phone → code → 2FA) through the bridge, upload job control, and
-Compose screens beyond home. No Telegram network call has been made yet; every
+5. **Real session count** (F4.5, D-028): `core_status_at(db_path)` reads the
+   count from the app's SQLite database; the Activity supplies the path and the
+   UI shows the true number. Database failures are typed, never a silent zero.
+   Run `48923984666` 6/6 green; gate `gate-f4-sessions`; APK **22,240,667 B**.
+
+**Still open in F4:** login flow (phone → code → 2FA) through the bridge,
+upload job control, and Compose screens beyond home. No Telegram network call has been made yet; every
 device-level claim remains `[BELUM-DIVERIFIKASI]`.
 
 ## Next steps

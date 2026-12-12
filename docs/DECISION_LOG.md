@@ -461,3 +461,29 @@ fully-qualified calls + comments in `CoreBridge.kt`):
 Evidence: run `48921492178` — 6/6 jobs green, APK **21,072,243 B**, bindgen
 produced `tg_ffi.kt` (59,274 B) and `:app:testDebugUnitTest` ran the JVM tests
 for the status line (`CoreStatusTextTest`).
+
+### D-028 · The session count is read from the real database, and errors stay visible
+
+`core_status_at(db_path)` (F4.5) reports how many accounts have a sealed
+session in the app database. Design points that were decided here:
+
+* **Kotlin chooses the path, Rust does not guess one.** `CoreBridge.initialize`
+  passes `context.filesDir/tgcloud.db`, so the file lives where Android's
+  backup/clear-data rules apply. `core_status()` (no path) still exists and
+  reports `0`; it is not given a silent default location.
+* **"0 sessions" and "database unreadable" are different answers.** Opening a
+  missing/unwritable database returns `BridgeException.Storage`; an empty path
+  returns `InvalidArgument`. The UI never prints a zero it did not read.
+* Only a **count** is returned: no session bytes, account ids or keys.
+* `tg-ffi` now depends on `tg-store` (and `rusqlite` for the `Connection` type
+  in a signature), so the shipped `.so` links the bundled SQLite.
+
+Measured: APK **21,072,243 → 22,240,667 B** (+1,168,424 B ≈ **+1.11 MiB**) —
+still 17.7 MB below the 40 MiB debug budget. Run `48923984666` 6/6 green;
+tests `stored_session_count_is_real_and_zero_on_a_fresh_database` and
+`a_bad_database_path_is_an_error_not_a_zero_count` cover both halves, including
+a real row written through `SessionStore::put` and re-read through the bridge.
+
+Kotlin trap recorded: UniFFI generates `BridgeException` as a **sealed value
+class object**, so `catch (e: BridgeException)` does not compile; the wrapper
+catches `Exception` (the generated `@Throws` already narrows the contract).
