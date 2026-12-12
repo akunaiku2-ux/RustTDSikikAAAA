@@ -106,17 +106,15 @@ pub async fn core_status() -> CoreStatus {
 /// same in the UI.
 #[export(async_runtime = "tokio")]
 pub async fn core_status_at(db_path: String) -> Result<CoreStatus, BridgeError> {
-    let count = open_store(&db_path)
-        .and_then(|conn| {
-            tg_telegram::SessionStore::new(&conn).map_err(|e| BridgeError::Storage {
-                reason: e.to_string(),
-            })
-        })
-        .and_then(|store| {
-            store.count().map_err(|e| BridgeError::Storage {
-                reason: e.to_string(),
-            })
+    let count = {
+        let conn = open_store(&db_path)?;
+        let store = tg_telegram::SessionStore::new(&conn).map_err(|e| BridgeError::Storage {
+            reason: e.to_string(),
         })?;
+        store.count().map_err(|e| BridgeError::Storage {
+            reason: e.to_string(),
+        })?
+    };
     Ok(CoreStatus {
         bridge_version: BRIDGE_VERSION,
         core_version: env!("CARGO_PKG_VERSION").to_string(),
