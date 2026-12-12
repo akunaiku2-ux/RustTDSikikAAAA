@@ -32,7 +32,7 @@ use grammers_client::media::Downloadable;
 use grammers_client::tl::enums::InputFileLocation;
 use grammers_client::{Client, SenderPool};
 use std::sync::Arc;
-use tg_core_types::{ChannelId, MessageId};
+use tg_core_types::MessageId;
 
 /// Telegram's maximum number of message ids per `delete_messages` call.
 pub const DELETE_BATCH_MAX: usize = 100;
@@ -343,6 +343,7 @@ impl TgClientAsync for GrammersClient {
 mod tests {
     use super::*;
     use crate::PartUpload;
+    use tg_core_types::ChannelId;
 
     fn part(name: &str, size: u64) -> PartUpload {
         PartUpload {
