@@ -3,6 +3,7 @@ package app.tgcloud.drive.bridge
 import android.content.Context
 import app.tgcloud.drive.bridge.ffi.ClassificationDto
 import app.tgcloud.drive.bridge.ffi.CoreStatus
+import app.tgcloud.drive.bridge.ffi.InputCheck
 import app.tgcloud.drive.bridge.ffi.RangePlanDto
 import java.io.File
 
@@ -104,6 +105,24 @@ object CoreBridge {
     suspend fun rangePlan(offset: ULong, length: ULong, fileSize: ULong): RangePlanDto? {
         if (!ensureLoaded()) return null
         return app.tgcloud.drive.bridge.ffi.`rangePlan`(offset, length, fileSize)
+    }
+
+    /**
+     * Validate a phone number with the same rules the login flow will apply.
+     *
+     * Returns null only when the core is unavailable; an *invalid number* is a
+     * non-null [InputCheck] with `ok == false`, so the caller can distinguish
+     * "cannot check" from "checked and rejected".
+     */
+    fun checkPhone(raw: String): InputCheck? {
+        if (!ensureLoaded()) return null
+        return app.tgcloud.drive.bridge.ffi.`checkPhone`(raw)
+    }
+
+    /** Validate a login code locally, before any network round trip. */
+    fun checkLoginCode(raw: String): InputCheck? {
+        if (!ensureLoaded()) return null
+        return app.tgcloud.drive.bridge.ffi.`checkLoginCode`(raw)
     }
 
     /** Map a Telegram error onto the retry-policy vocabulary used in Rust. */

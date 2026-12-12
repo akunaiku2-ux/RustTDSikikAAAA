@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tgcloud.drive.bridge.CoreBridge
 import app.tgcloud.drive.bridge.ffi.CoreStatus
+import app.tgcloud.drive.ui.LoginScreen
 import app.tgcloud.drive.ui.TgCloudTheme
 
 /**
@@ -39,7 +40,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             TgCloudTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    HomeScreen(modifier = Modifier.padding(innerPadding))
+                    // F5: the login screen is the entry point. Home stays
+                    // reachable for core diagnostics until the flow is wired
+                    // to the live client (docs/STATUS.md, F5).
+                    LoginScreen(modifier = Modifier.padding(innerPadding))
                 }
             }
         }
