@@ -1,0 +1,13 @@
+# UniFFI codegen options for the Kotlin bindings.
+#
+# Read by `uniffi-bindgen` in *library mode* (see scripts/gen-kotlin-bindings.sh).
+# Kept next to the crate so `cargo metadata` can find it automatically.
+[bindings.kotlin]
+# Package of the generated file (Bindings.kt).
+package_name = "app.tgcloud.drive.bridge.ffi"
+# Filename stem of the shipped arm64-v8a library (libtg_ffi.so). Must match
+# `System.loadLibrary("tg_ffi")` in CoreBridge.kt.
+cdylib_name = "tg_ffi"
+# We carry no UniFFI object types yet; this only affects the cleaner helper.
+# Set explicitly so the generated code is identical if objects appear later.
+android = true

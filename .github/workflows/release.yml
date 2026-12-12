@@ -66,6 +66,10 @@ jobs:
             echo "SIGNED_WITH=DEBUG" >> "$GITHUB_ENV"
           fi
 
+      - name: Generate Kotlin bindings (UniFFI library mode)
+        working-directory: core
+        run: ../scripts/gen-kotlin-bindings.sh
+
       - name: Gradle assembleRelease
         working-directory: android
         env:

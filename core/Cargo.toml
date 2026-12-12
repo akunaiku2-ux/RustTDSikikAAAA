@@ -15,6 +15,7 @@ members = [
     "tg-backup",
     "tg-cache",
     "tg-ffi",
+    "tg-uniffi-bindgen",
     "tg-spike",
 ]
 

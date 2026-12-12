@@ -12,11 +12,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.tgcloud.drive.bridge.CoreBridge
+import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.ui.TgCloudTheme
 
 /**
@@ -37,8 +43,23 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Home screen: proves end-to-end wiring of Compose → CoreBridge → UniFFI →
+ * Rust and reports the real status of the native core.
+ *
+ * Everything shown here comes back from Rust; Compose only formats it. When
+ * the core cannot be reached the screen says so instead of pretending.
+ */
 @Composable
 fun HomeScreen(modifier: Modifier = Modifier) {
+    var status by remember { mutableStateOf<CoreStatus?>(null) }
+    var probed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        status = CoreBridge.coreStatus()
+        probed = true
+    }
+
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -53,11 +74,35 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium
         )
         Text(
-            text = stringResource(
-                R.string.core_status,
-                if (CoreBridge.nativeLoaded) "ready" else "not loaded"
-            ),
+            text = coreStatusLine(status, probed),
             style = MaterialTheme.typography.labelLarge
         )
     }
+}
+
+/**
+ * One line describing the core. Kept as a pure function so unit tests can
+ * assert the wording without a running device (see CoreStatusTextTest).
+ *
+ * ABI mismatch between the bridge constant and Rust is called out explicitly:
+ * it means the APK was built from mismatched sources, which must never ship.
+ */
+internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
+    if (!probed) return "Rust core: probing…"
+    if (status == null) {
+        val why = CoreBridge.loadError
+        return if (why.isNullOrBlank()) {
+            "Rust core: unavailable"
+        } else {
+            "Rust core: unavailable ($why)"
+        }
+    }
+    val abi = if (status.bridgeVersion == CoreBridge.BRIDGE_VERSION) {
+        "bridge v${status.bridgeVersion}"
+    } else {
+        "BRIDGE MISMATCH: app v${CoreBridge.BRIDGE_VERSION}, core v${status.bridgeVersion}"
+    }
+    val arch = if (status.arm64) "arm64" else "non-arm64"
+    return "Rust core: ready — ${status.coreVersion} · $arch · $abi · " +
+        "${status.storedSessions} session(s)"
 }
