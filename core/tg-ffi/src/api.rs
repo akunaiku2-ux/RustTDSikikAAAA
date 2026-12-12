@@ -236,8 +236,10 @@ mod tests {
 
     #[test]
     fn out_of_range_config_is_rejected_with_a_field_reason() {
-        let mut cfg = AppConfig::default();
-        cfg.part_size_bytes = 0;
+        let cfg = AppConfig {
+            part_size_bytes: 0,
+            ..AppConfig::default()
+        };
         let json = serde_json::to_string(&cfg).unwrap();
         match parse_config_json(json) {
             Err(BridgeError::InvalidConfiguration { message }) => {
