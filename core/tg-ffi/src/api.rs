@@ -201,9 +201,7 @@ pub fn validate_part(name: String, size: u64) -> Result<(), BridgeError> {
         size,
     };
     tg_telegram::validate_part(&part)
-        .map_err(|e| BridgeError::InvalidArgument {
-            reason: e.message,
-        })
+        .map_err(|e| BridgeError::InvalidArgument { reason: e.message })
 }
 
 #[cfg(test)]
