@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 import sys
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
 UNIT = re.compile(
     r"Running (?:unittests )?\S+ \(target/[^)]*/([a-z0-9_]+)-[0-9a-f]{16}\)"
     r".*?test result: (ok|FAILED)\. (\d+) passed; (\d+) failed",
@@ -25,7 +27,7 @@ DOC = re.compile(
 
 
 def main(path: str) -> int:
-    text = open(path, errors="replace").read()
+    text = ANSI.sub("", open(path, errors="replace").read())
     per: dict[str, int] = {}
     failures: list[str] = []
 
@@ -45,7 +47,8 @@ def main(path: str) -> int:
     print(f"TOTAL {sum(per.values())}")
 
     if not per:
-        print("NO TESTS FOUND — the log may be empty; treating as failure")
+        print("NO TESTS FOUND — no `Running unittests` + `test result` pair parsed")
+        print(f"log bytes {len(text)}, 'Running' lines {text.count('Running')}")
         return 1
     for line in failures:
         print(f"FAILURE {line}")
