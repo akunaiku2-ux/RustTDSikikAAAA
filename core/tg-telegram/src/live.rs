@@ -257,7 +257,11 @@ impl GrammersClient {
         let mut out = Vec::with_capacity(plan.take);
         let mut first_chunk = true;
         while out.len() < plan.take {
-            let Some(chunk) = iter.next().await.map_err(|e| TgError::from_invocation(&e))? else {
+            let Some(chunk) = iter
+                .next()
+                .await
+                .map_err(|e| TgError::from_invocation(&e))?
+            else {
                 break;
             };
             let start = if first_chunk {
@@ -282,10 +286,7 @@ impl GrammersClient {
     }
 
     /// Delete message ids, splitting into server-accepted batches.
-    pub async fn delete_messages_async(
-        &self,
-        messages: &[MessageId],
-    ) -> Result<usize, TgError> {
+    pub async fn delete_messages_async(&self, messages: &[MessageId]) -> Result<usize, TgError> {
         let mut deleted = 0usize;
         for group in batch(messages) {
             let ids: Vec<i32> = group.iter().map(|m| m.0 as i32).collect();
