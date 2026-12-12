@@ -2426,6 +2426,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tg-core-types",
+ "tg-telegram",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

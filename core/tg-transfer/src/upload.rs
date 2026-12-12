@@ -430,7 +430,6 @@ pub fn explain(error: &TgError) -> String {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,10 +574,11 @@ mod tests {
         // Every part digest covers exactly its own bytes.
         use sha2::{Digest, Sha256};
         for p in &m.parts {
-            let want: String = Sha256::digest(&bytes[p.offset as usize..(p.offset + p.len) as usize])
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let want: String =
+                Sha256::digest(&bytes[p.offset as usize..(p.offset + p.len) as usize])
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
             assert_eq!(p.sha256, want, "part {}", p.index);
         }
         // And the whole-file digest matches the manifest field.
@@ -617,7 +617,9 @@ mod tests {
         let path = dir.file("f.bin", &bytes);
         let mut m = plan_upload("f.bin", &path, 10_000).unwrap();
         let wire = FakeWire::new();
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop, StopReason::Complete);
         assert_eq!(out.uploaded_now, 3);
         assert!(out.status.is_complete());
@@ -637,14 +639,18 @@ mod tests {
         let path = dir.file("f.bin", &bytes);
         let mut m = plan_upload("f.bin", &path, 10_000).unwrap();
         let wire = FakeWire::with_errors(vec![err(ErrorKind::Transient, "reset", None)]);
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert!(matches!(out.stop, StopReason::Transient(_)));
         assert_eq!(out.uploaded_now, 0);
         // Nothing was marked, so the same part is still pending.
         assert_eq!(m.pending().len(), 2);
         assert!(!out.stop.is_fatal());
         // And a retry picks up exactly where it stopped.
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop, StopReason::Complete);
         assert_eq!(m.parts[0].message, Some(1), "first part got message 1");
         assert_eq!(m.parts[1].message, Some(2));
@@ -655,12 +661,11 @@ mod tests {
         let dir = TempDir::new("flood");
         let path = dir.file("f.bin", &vec![1u8; 10_000]);
         let mut m = plan_upload("f.bin", &path, 10_000).unwrap();
-        let wire = FakeWire::with_errors(vec![err(
-            ErrorKind::RateLimit,
-            "FLOOD_WAIT_37",
-            Some(37),
-        )]);
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let wire =
+            FakeWire::with_errors(vec![err(ErrorKind::RateLimit, "FLOOD_WAIT_37", Some(37))]);
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop.retry_after_secs(), Some(37));
         assert_eq!(out.stop.key(), "flood_wait");
         assert!(!out.stop.is_fatal(), "a flood wait is survivable");
@@ -673,13 +678,18 @@ mod tests {
         let path = dir.file("f.bin", &vec![1u8; 100]);
         let mut m = plan_upload("f.bin", &path, 100).unwrap();
         let wire = FakeWire::with_errors(vec![err(ErrorKind::RateLimit, "slow down", None)]);
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop.retry_after_secs(), Some(1));
     }
 
     #[tokio::test]
     async fn permanent_and_auth_are_fatal_and_not_retried_by_the_loop() {
-        for (kind, label) in [(ErrorKind::Permanent, "permanent"), (ErrorKind::Auth, "auth")] {
+        for (kind, label) in [
+            (ErrorKind::Permanent, "permanent"),
+            (ErrorKind::Auth, "auth"),
+        ] {
             let dir = TempDir::new(&format!("fatal-{label}"));
             let path = dir.file("f.bin", &vec![2u8; 5_000]);
             let mut m = plan_upload("f.bin", &path, 1_000).unwrap();
@@ -739,7 +749,9 @@ mod tests {
         assert_eq!(out.uploaded_now, 2);
         assert!(!out.status.is_complete());
 
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop, StopReason::Complete);
         assert!(out.status.is_complete());
         assert_eq!(wire.call_count(), 5, "no part uploaded twice");
@@ -778,7 +790,9 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
 
         let wire = FakeWire::new();
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         match out.stop {
             StopReason::SourceChanged(msg) => assert!(msg.contains("changed on disk"), "{msg}"),
             other => panic!("expected SourceChanged, got {other:?}"),
@@ -821,7 +835,9 @@ mod tests {
         assert_eq!(restored.parts[0].message, Some(1));
 
         let wire2 = FakeWire::new();
-        let out = drive(&wire2, &mut restored, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire2, &mut restored, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert!(out.status.is_complete());
         assert_eq!(wire2.call_count(), 2, "only the two pending parts");
         let call = wire2.calls.lock().unwrap();
@@ -834,7 +850,9 @@ mod tests {
         let path = dir.file("empty.bin", &[]);
         let mut m = plan_upload("empty.bin", &path, 1024).unwrap();
         let wire = FakeWire::new();
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop, StopReason::Complete);
         assert!(out.status.is_complete());
         assert_eq!(out.status.percent(), 100.0);
@@ -868,9 +886,13 @@ mod tests {
         let path = dir.file("f.bin", &vec![1u8; 2_000]);
         let mut m = plan_upload("f.bin", &path, 1_000).unwrap();
         let wire = FakeWire::new();
-        drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         let before = wire.call_count();
-        let out = drive(&wire, &mut m, ChannelId(1), &path, 100).await.unwrap();
+        let out = drive(&wire, &mut m, ChannelId(1), &path, 100)
+            .await
+            .unwrap();
         assert_eq!(out.stop, StopReason::Complete);
         assert_eq!(wire.call_count(), before, "no duplicate upload");
     }
