@@ -173,6 +173,56 @@ pub struct ClassificationDto {
     pub message: String,
 }
 
+/// Outcome of validating user input locally, before any network work.
+///
+/// The UI calls these so a mistyped number or a short code fails instantly and
+/// identically on every screen; the rules live in Rust, not in Compose.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InputCheck {
+    /// True when the value is acceptable.
+    pub ok: bool,
+    /// Canonical form to send when `ok` (empty otherwise).
+    pub normalized: String,
+    /// Why it was rejected when `!ok` (empty otherwise). Never echoes input.
+    pub reason: String,
+}
+
+impl InputCheck {
+    fn ok(normalized: String) -> Self {
+        Self {
+            ok: true,
+            normalized,
+            reason: String::new(),
+        }
+    }
+
+    fn rejected(reason: String) -> Self {
+        Self {
+            ok: false,
+            normalized: String::new(),
+            reason,
+        }
+    }
+}
+
+/// Validate a phone number the same way the login flow will.
+#[export]
+pub fn check_phone(raw: String) -> InputCheck {
+    match tg_telegram::validate_phone(&raw) {
+        Ok(normalized) => InputCheck::ok(normalized),
+        Err(f) => InputCheck::rejected(f.message),
+    }
+}
+
+/// Validate a login code before a round trip to Telegram.
+#[export]
+pub fn check_login_code(raw: String) -> InputCheck {
+    match tg_telegram::normalize_code(&raw) {
+        Ok(normalized) => InputCheck::ok(normalized),
+        Err(f) => InputCheck::rejected(f.message),
+    }
+}
+
 /// Stable wire name for an [`ErrorKind`]. Kept in sync by a unit test.
 pub fn error_kind_name(kind: ErrorKind) -> &'static str {
     match kind {
@@ -333,6 +383,39 @@ mod tests {
             Err(BridgeError::Storage { reason }) => assert!(!reason.is_empty()),
             other => panic!("expected Storage, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn phone_check_matches_the_login_rules() {
+        let good = check_phone("+62 812-3456-7890".into());
+        assert!(good.ok);
+        assert_eq!(good.normalized, "+6281234567890");
+        assert!(good.reason.is_empty());
+
+        let bad = check_phone("812345678".into());
+        assert!(!bad.ok);
+        assert!(bad.normalized.is_empty());
+        assert!(bad.reason.contains("country code"), "{}", bad.reason);
+    }
+
+    #[test]
+    fn code_check_is_lenient_about_spacing_and_strict_about_length() {
+        assert_eq!(check_login_code(" 123 456 ".into()).normalized, "123456");
+        let short = check_login_code("1234".into());
+        assert!(!short.ok);
+        assert!(short.reason.contains("5 to 7"), "{}", short.reason);
+    }
+
+    #[test]
+    fn rejected_inputs_never_echo_what_the_user_typed() {
+        let input = "call-me-maybe";
+        let out = check_phone(input.into());
+        assert!(!out.ok);
+        assert!(
+            !out.reason.contains(input),
+            "reason must not echo input: {}",
+            out.reason
+        );
     }
 
     #[tokio::test]
