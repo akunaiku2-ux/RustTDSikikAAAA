@@ -103,7 +103,7 @@ pub fn validate_phone(raw: &str) -> Result<String, LoginFailure> {
     let has_plus = trimmed.starts_with('+');
     let has_idd = trimmed.starts_with("00");
     // Strip formatting characters people paste from contact lists.
-    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    let mut digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
     if !has_plus && !has_idd {
         return Err(LoginFailure::invalid_argument(
             "phone number must start with '+' and the country code (e.g. +31 6 1234 5678)",
@@ -116,6 +116,13 @@ pub fn validate_phone(raw: &str) -> Result<String, LoginFailure> {
         return Err(LoginFailure::invalid_argument(
             "phone number contains characters that are not digits, spaces or +-()",
         ));
+    }
+    // `00` is the ITU international prefix; it is notation, not a country code.
+    // Consuming it here is what makes `0062…` and `+62…` the same number —
+    // keeping it produced `+0062…`, a 16-digit string that is not a phone
+    // number at all.
+    if has_idd {
+        digits = digits.strip_prefix("00").unwrap_or(&digits).to_string();
     }
     // E.164 allows 15 digits total; Telegram numbers are shorter than that.
     if digits.len() < 6 || digits.len() > 15 {
@@ -364,10 +371,15 @@ mod tests {
             validate_phone("  +62 (812) 3456-7890 ").unwrap(),
             "+6281234567890"
         );
-        // 00 is the ITU international prefix and must be honoured.
+        // 00 is the ITU international prefix: it must be consumed, not kept, so
+        // the result is identical to the `+` form.
         assert_eq!(
             validate_phone("0062 812 3456 7890").unwrap(),
-            "+00628123456789"
+            "+6281234567890"
+        );
+        assert_eq!(
+            validate_phone("0062 812 3456 7890").unwrap(),
+            validate_phone("+62 812 3456 7890").unwrap()
         );
     }
 
