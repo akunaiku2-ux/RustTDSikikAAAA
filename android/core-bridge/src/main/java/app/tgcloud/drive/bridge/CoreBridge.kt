@@ -76,6 +76,16 @@ object CoreBridge {
      */
     fun databasePathOrEmpty(): String = databasePath ?: ""
 
+    /**
+     * Load the native library exactly once.
+     *
+     * `@Synchronized`: the Application class loads it at startup and a screen
+     * may still race it (a self-test pressed during launch). `System.loadLibrary`
+     * is itself idempotent per class loader, but the `nativeLoaded` bookkeeping
+     * around it is not, and a torn flag would make every later call fail
+     * needlessly.
+     */
+    @Synchronized
     fun loadNative() {
         if (nativeLoaded) return
         try {
