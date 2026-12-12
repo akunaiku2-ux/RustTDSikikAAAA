@@ -454,7 +454,7 @@ mod tests {
         let handle = SessionHandle {
             inner: Mutex::new(None),
         };
-        assert_eq!(handle.is_closed().unwrap(), true);
+        assert!(handle.is_closed().unwrap());
         handle.close().expect("closing twice is fine");
         match handle.submit_login_code("12345".into()) {
             Err(BridgeError::InvalidArgument { reason }) => {
