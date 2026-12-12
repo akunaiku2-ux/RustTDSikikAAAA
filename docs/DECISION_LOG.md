@@ -909,3 +909,56 @@ honestly. **No network call to Telegram exists in this app**: `LoginScreen`
 calls only `checkPhone` / `checkLoginCode`, and no code path invokes
 `openSession`. A verification code arriving in Telegram therefore did not come
 from this build.
+
+## D-041 · The resumable uploader: parts, stops, and one dangerous overwrite
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F8a · **Label:** `[HASIL-CI]`
+
+**What landed.** `tg_transfer::upload` — the orchestrator that was missing between
+the encrypted container (F6), the part manifest (D-036) and the wire client
+(`TgClientAsync`). Until now each piece was tested alone and nothing connected
+them.
+
+**Shape.** Three layers, and the split is the design:
+
+1. **`plan_upload`** reads the file twice — once for the whole-file digest, once
+   for per-part digests. Two passes, not one: a single incremental pass has to
+   hash "forward" and "per-part" at the same time, and a bookkeeping bug there
+   produces a manifest that *verifies wrongly* on resume, which is worse than
+   reading the file twice. It returns a normalised `PartManifest`.
+2. **`drive`** walks `manifest.pending()` in order. It calls the wire per part,
+   and only marks the part after a message id comes back. Every failure maps to
+   a `StopReason`; the queue is derived from the manifest, so a stopped upload
+   resumes at exactly the right part.
+3. **`drive_to_completion`** is the loop a background job uses: it sleeps through
+   flood waits (capped), retries transient failures against an attempt budget,
+   and gives up immediately on permanent/auth/source-changed.
+
+**The bug this found.** `PartManifest::mark_uploaded` **overwrote** an existing
+message id without complaint, and a test asserted that as correct ("uploading
+twice just updates the id"). That is the worst possible behaviour here: the
+message id is the only proof those bytes reached Telegram, so overwriting it
+orphans the real message and hides a double upload. Fixed to be idempotent for
+the *same* id and a typed error for a different one, with the old test inverted
+to assert the safe invariant.
+
+**Stops are decisions, not exceptions.** `StopReason` carries
+`Transient`, `FloodWait{retry_after_secs}`, `Permanent`, `Auth`, `MoreParts`,
+`SourceChanged`. `is_fatal()` answers the only question a queue screen asks.
+Retrying a `PEER_FLOOD` burns the account; retrying `AUTH_KEY_UNREGISTERED`
+spams a dead session — both are fatal here, and tests assert the wire is called
+**exactly once** for them.
+
+**Source changes are caught before the wire.** Each part is re-read and
+digest-checked immediately before upload. A file edited after planning stops the
+transfer rather than uploading bytes that can never verify. (A test initially
+asserted the wire was called twice; it is called **once** — the check happens
+before, so no bandwidth is spent on a part already known to be wrong.)
+
+**Not done, deliberately:** nothing here opens a socket. The uploader depends on
+`TgClientAsync`, so every branch — a 37-second flood wait, a mid-file drop, a
+tampered part — is exercised in CI with a fake. The live wiring (a
+`SessionHandle::upload_file` that builds a `GrammersClient`) is the next step and
+the first code in this project that needs a real login.
+
+**Verified:** run `49012552507` (reported as `49012546249`) — Rust **320** tests,
+`tg_transfer` **41** (was 22), Kotlin **23**, APK 23,635,914 B, natives complete.

@@ -279,6 +279,34 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F8a — Resumable uploader (the missing orchestrator)
+
+`tg_transfer::upload` connects the three pieces that existed separately: the
+TGCE container may seal a file, the manifest (D-036) may describe its parts, and
+`TgClientAsync` may upload one — but nothing drove them in order and survived an
+interruption.
+
+| Piece | Behaviour | Tests |
+|---|---|---|
+| `plan_upload` | two-pass read → whole + per-part digests, normalised manifest | 3 |
+| `drive` | uploads pending parts, marks only on a message id, never skips | 7 |
+| `drive_to_completion` | sleeps flood waits (capped), bounded transient retries, immediate stop on permanent/auth | 3 |
+| `source_still_matches` | refuses to resume a file that changed | 1 |
+| resume round trip | manifest → JSON → back → continues at the right index | 2 |
+| boundaries | zero-byte file, 100% cap, already-complete makes no calls | 3 |
+
+**A real bug found:** `mark_uploaded` silently overwrote an existing message id,
+and a test asserted that as correct. Overwriting orphans the message that
+actually holds the bytes and hides a double upload. Now idempotent for the same
+id, a typed error for a different one (D-041).
+
+Run **`49012552507`** · 6/6 success · Rust **320** · `tg_transfer` **41** · Kotlin
+**23** · APK 23,635,914 B.
+
+**Not wired yet:** `SessionHandle::upload_file` — the live path that builds a
+`GrammersClient` and needs a real login. Until that exists, nothing here talks to
+Telegram, which is why every branch above is testable in CI.
+
 ### F7.3 — Third device run: all four self-tests pass; a probe wrote a fake session
 
 **`[HASIL-PERANGKAT]`** 2026-12-13: the core loads and every self-test works on
