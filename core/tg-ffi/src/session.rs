@@ -624,7 +624,10 @@ mod tests {
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
-        assert!(leftovers.is_empty(), "second probe left files: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "second probe left files: {leftovers:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
