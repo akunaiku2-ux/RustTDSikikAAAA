@@ -35,6 +35,9 @@ pub enum BridgeError {
     /// The sealed session could not be opened (wrong key, tampered row).
     #[error("session could not be opened: {reason}")]
     SessionUnreadable { reason: String },
+    /// The local database (or a row in it) could not be read or written.
+    #[error("storage error: {reason}")]
+    Storage { reason: String },
 }
 
 /// A download range translated into iterator settings (server-side units).
@@ -81,17 +84,57 @@ pub async fn ping() -> u32 {
 }
 
 /// Core status for the home screen.
-///
-/// `stored_sessions` is read from the caller-provided database handle in F4.5;
-/// until then it reports 0 rather than inventing a number.
 #[export(async_runtime = "tokio")]
 pub async fn core_status() -> CoreStatus {
     CoreStatus {
         bridge_version: BRIDGE_VERSION,
         core_version: env!("CARGO_PKG_VERSION").to_string(),
         arm64: cfg!(target_arch = "aarch64"),
+        // The UI must pass its real database path; without one we report "no
+        // database" (0) rather than inventing a count or silently reading a
+        // default location the user did not choose.
         stored_sessions: 0,
     }
+}
+
+/// Core status including the number of accounts whose sealed session is stored
+/// in the database at `db_path`.
+///
+/// Reads only a **count**: no session bytes, no account ids and no keys cross
+/// the bridge. A database that cannot be opened is a typed [`BridgeError`], not
+/// a silent zero — "0 sessions" and "database unreadable" must never look the
+/// same in the UI.
+#[export(async_runtime = "tokio")]
+pub async fn core_status_at(db_path: String) -> Result<CoreStatus, BridgeError> {
+    let count = open_store(&db_path)
+        .and_then(|conn| {
+            tg_telegram::SessionStore::new(&conn).map_err(|e| BridgeError::Storage {
+                reason: e.to_string(),
+            })
+        })
+        .and_then(|store| {
+            store.count().map_err(|e| BridgeError::Storage {
+                reason: e.to_string(),
+            })
+        })?;
+    Ok(CoreStatus {
+        bridge_version: BRIDGE_VERSION,
+        core_version: env!("CARGO_PKG_VERSION").to_string(),
+        arm64: cfg!(target_arch = "aarch64"),
+        stored_sessions: count,
+    })
+}
+
+/// Open (or create) the app database, mapping failures onto the bridge type.
+fn open_store(db_path: &str) -> Result<rusqlite::Connection, BridgeError> {
+    if db_path.trim().is_empty() {
+        return Err(BridgeError::InvalidArgument {
+            reason: "database path must not be empty".into(),
+        });
+    }
+    tg_store::open(db_path).map_err(|e| BridgeError::Storage {
+        reason: e.to_string(),
+    })
 }
 
 /// Translate a byte range into download-iterator settings.
@@ -250,6 +293,44 @@ mod tests {
                 assert!(reason.contains("part_size_bytes"), "{reason}")
             }
             other => panic!("expected InvalidConfiguration, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_session_count_is_real_and_zero_on_a_fresh_database() {
+        let dir = std::env::temp_dir().join(format!("tgffi-count-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tg.db");
+        let _ = std::fs::remove_file(&db);
+        let path = db.to_string_lossy().to_string();
+
+        let status = core_status_at(path.clone()).await.expect("fresh db opens");
+        assert_eq!(status.stored_sessions, 0);
+
+        // Put one sealed session in the same database, then re-read the count.
+        {
+            let conn = tg_store::open(&path).unwrap();
+            let store = tg_telegram::SessionStore::new(&conn).unwrap();
+            let sealed = tg_telegram::SealedSession::new(vec![0xAB; 64]);
+            store.put("acct-1", &sealed, 1_000).unwrap();
+        }
+        let status = core_status_at(path.clone()).await.expect("db reopens");
+        assert_eq!(status.stored_sessions, 1, "count must come from the database");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_bad_database_path_is_an_error_not_a_zero_count() {
+        match core_status_at(String::new()).await {
+            Err(BridgeError::InvalidArgument { reason }) => {
+                assert!(reason.contains("path"), "{reason}")
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+        match core_status_at("/nonexistent-dir/x/tg.db".into()).await {
+            Err(BridgeError::Storage { reason }) => assert!(!reason.is_empty()),
+            other => panic!("expected Storage, got {other:?}"),
         }
     }
 
