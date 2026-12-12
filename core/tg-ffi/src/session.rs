@@ -151,7 +151,10 @@ impl SessionHandle {
     }
 
     /// Run `f` against the live session, or fail with a typed "closed" error.
-    fn with_live<T>(&self, f: impl FnOnce(&mut Live) -> Result<T, BridgeError>) -> Result<T, BridgeError> {
+    fn with_live<T>(
+        &self,
+        f: impl FnOnce(&mut Live) -> Result<T, BridgeError>,
+    ) -> Result<T, BridgeError> {
         let mut guard = self.lock()?;
         let live = guard.as_mut().ok_or_else(closed)?;
         f(live)
@@ -174,11 +177,13 @@ pub fn open_session_at(
         });
     }
     let vault = keys.vault(&db_path, &account_id)?;
-    let db_session = Arc::new(vault.open_session(tg_telegram::unix_now_ms()).map_err(|e| {
-        BridgeError::SessionUnreadable {
-            reason: e.to_string(),
-        }
-    })?);
+    let db_session = Arc::new(
+        vault
+            .open_session(tg_telegram::unix_now_ms())
+            .map_err(|e| BridgeError::SessionUnreadable {
+                reason: e.to_string(),
+            })?,
+    );
     let pool = grammers_client::SenderPool::new(Arc::clone(&db_session), keys.api_id);
     let login = LoginSession::new(grammers_client::Client::new(pool.handle));
 
@@ -247,9 +252,9 @@ impl SessionHandle {
                 .runtime
                 .block_on(async { live.login.submit_code(&code).await })
             {
-                Ok((LoginNext::PasswordRequired, _)) => {
-                    Ok(LoginStepResult::password_required(live.login.password_hint()))
-                }
+                Ok((LoginNext::PasswordRequired, _)) => Ok(LoginStepResult::password_required(
+                    live.login.password_hint(),
+                )),
                 Ok((_, user)) => {
                     let id = user_account_id(user)?;
                     flush(live)?;
@@ -270,7 +275,9 @@ impl SessionHandle {
                 Ok((LoginNext::PasswordRequired, _)) => {
                     // Not a success: Telegram asked again, which means the
                     // password path did not complete on its side.
-                    Ok(LoginStepResult::password_required(live.login.password_hint()))
+                    Ok(LoginStepResult::password_required(
+                        live.login.password_hint(),
+                    ))
                 }
                 Ok((_, user)) => {
                     let id = user_account_id(user)?;
@@ -329,9 +336,7 @@ impl SessionHandle {
 /// A sign-in that yields no usable id is an **error**, not an empty string:
 /// an empty key would merge two accounts into one database row, which is the
 /// kind of silent data corruption this project refuses to ship.
-fn user_account_id(
-    user: Option<grammers_client::peer::User>,
-) -> Result<String, BridgeError> {
+fn user_account_id(user: Option<grammers_client::peer::User>) -> Result<String, BridgeError> {
     let id = user
         .ok_or_else(|| BridgeError::SessionUnreadable {
             reason: "signed in without a user object; cannot key the session".into(),
