@@ -24,6 +24,9 @@ pub mod vault;
 pub use invocation::{
     classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure,
 };
+pub use live::{
+    batch, plan_range, validate_part, GrammersClient, PostTarget, RangePlan, RemoteDocument,
+};
 pub use seal::{open_frame, seal_frame, session_aad, SealKey};
 pub use session_bridge::DbSession;
 pub use session_store::{SealedSession, SessionLookup, SessionStore};
