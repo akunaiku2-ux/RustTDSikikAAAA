@@ -179,11 +179,11 @@ pub struct LoginSession {
     /// Token kept between the two steps; dropped on success.
     pending: Option<PendingLogin>,
     /// Kept for `check_password` on the 2FA step.
-    password_token: Option<grammers_client::PasswordToken>,
+    password_token: Option<grammers_client::client::PasswordToken>,
 }
 
 struct PendingLogin {
-    token: grammers_client::LoginToken,
+    token: grammers_client::client::LoginToken,
     phone: String,
 }
 
@@ -202,7 +202,6 @@ impl LoginSession {
 
     /// True when the session already holds an authorisation (no login needed).
     pub async fn is_authorized(&self) -> Result<bool, LoginFailure> {
-        use grammers_client::sender::InvocationError;
         match self.client.is_authorized().await {
             Ok(v) => Ok(v),
             Err(e) => Err(invocation_failure(&e)),
@@ -235,7 +234,7 @@ impl LoginSession {
     /// surfaced via [`password_hint`](Self::password_hint)), or
     /// [`LoginNext::Done`] when the account is signed in.
     pub async fn submit_code(&mut self, raw_code: &str) -> Result<LoginNext, LoginFailure> {
-        use grammers_client::SignInError;
+        use grammers_client::client::SignInError;
         let code = normalize_code(raw_code)?;
         let pending = self
             .pending
@@ -266,7 +265,7 @@ impl LoginSession {
 
     /// Step 3: submit the 2FA password.
     pub async fn submit_password(&mut self, password: &str) -> Result<LoginNext, LoginFailure> {
-        use grammers_client::SignInError;
+        use grammers_client::client::SignInError;
         validate_password(password)?;
         let token = self
             .password_token
@@ -322,7 +321,7 @@ fn invocation_failure(e: &grammers_client::sender::InvocationError) -> LoginFail
             message: "connection to Telegram failed; will retry".into(),
             retry_after_secs: None,
         },
-        Inv::Dropped => LoginFailure {
+        Inv::Dropped(_) => LoginFailure {
             kind: ErrorKind::Transient,
             message: "request was dropped by the network layer; will retry".into(),
             retry_after_secs: None,
@@ -332,7 +331,7 @@ fn invocation_failure(e: &grammers_client::sender::InvocationError) -> LoginFail
             message: "Telegram asked for a data centre this session cannot use".into(),
             retry_after_secs: None,
         },
-        Inv::Authentication => LoginFailure {
+        Inv::Authentication(_) => LoginFailure {
             kind: ErrorKind::Auth,
             message: "Telegram rejected the session; sign in again".into(),
             retry_after_secs: None,
