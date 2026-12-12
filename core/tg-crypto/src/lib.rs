@@ -47,6 +47,7 @@ use tg_core_types::{CoreError, CoreResult};
 use zeroize::Zeroize;
 
 pub mod container;
+pub mod decrypt_file;
 pub mod kdf;
 pub mod object;
 pub mod recovery;
