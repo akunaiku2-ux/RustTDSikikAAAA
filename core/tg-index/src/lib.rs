@@ -18,9 +18,7 @@ pub mod hlc;
 pub mod oplog;
 
 pub use hlc::{Hlc, HlcClock, HlcError, PhysicalClock};
-pub use oplog::{
-    Conflict, Field, FieldValue, FileEntry, IndexState, Op, OpError, OpKind,
-};
+pub use oplog::{Conflict, Field, FieldValue, FileEntry, IndexState, Op, OpError, OpKind};
 
 /// Crate name marker for diagnostics.
 pub const CRATE_NAME: &str = "tg-index";
@@ -45,7 +43,16 @@ mod tests {
         let file = FileId::from_bytes([1; 16]);
 
         let mut log = Vec::new();
-        log.push(Op::create(ca.tick().unwrap(), file, "report.pdf", "root", "application/pdf").unwrap());
+        log.push(
+            Op::create(
+                ca.tick().unwrap(),
+                file,
+                "report.pdf",
+                "root",
+                "application/pdf",
+            )
+            .unwrap(),
+        );
         // Both devices rename concurrently.
         log.push(Op::rename(cb.tick().unwrap(), file, "laporan.pdf").unwrap());
         log.push(Op::rename(ca.tick().unwrap(), file, "report-final.pdf").unwrap());

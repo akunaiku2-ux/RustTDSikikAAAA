@@ -141,10 +141,7 @@ impl Op {
         let mut map = BTreeMap::new();
         for (field, value) in payload {
             if !kind.fields().contains(&field) {
-                return Err(OpError::FieldNotAllowed {
-                    kind,
-                    field,
-                });
+                return Err(OpError::FieldNotAllowed { kind, field });
             }
             if let Some(existing) = map.insert(field.as_str().to_string(), value.clone()) {
                 if existing != value {
@@ -197,12 +194,7 @@ impl Op {
         let mut tags = tags.to_vec();
         tags.sort_unstable();
         tags.dedup();
-        Self::new(
-            hlc,
-            OpKind::Tag,
-            file,
-            [(Field::Tags, tags.join(","))],
-        )
+        Self::new(hlc, OpKind::Tag, file, [(Field::Tags, tags.join(","))])
     }
 
     pub fn delete(hlc: Hlc, file: FileId) -> Result<Self, OpError> {
@@ -509,7 +501,10 @@ mod tests {
         let op = Op::create(stamp(5, 1, 3), fid(2), "x", "root", "text/plain").unwrap();
         assert!(st.apply(&op).unwrap());
         let snapshot = st.clone();
-        assert!(!st.apply(&op).unwrap(), "second application must be a no-op");
+        assert!(
+            !st.apply(&op).unwrap(),
+            "second application must be a no-op"
+        );
         assert_eq!(st, snapshot);
         assert!(!st.apply(&op).unwrap());
     }
@@ -526,7 +521,11 @@ mod tests {
             .unwrap();
         let e = &st.entries[&fid(3)];
         assert!(e.is_deleted(), "tombstone must win over an older edit");
-        assert_eq!(e.name(), Some("late-rename"), "the older rename still lands on its own field");
+        assert_eq!(
+            e.name(),
+            Some("late-rename"),
+            "the older rename still lands on its own field"
+        );
         assert_eq!(st.tombstone_count(), 1);
         assert!(st
             .conflicts
@@ -549,8 +548,15 @@ mod tests {
         two.apply(&b).unwrap();
         two.apply(&a).unwrap();
         assert_eq!(one.entries, two.entries, "same op set must converge");
-        assert_eq!(one.entries[&fid(4)].name(), Some("from-b"), "device 2 wins the tie");
-        assert!(!one.conflicts.is_empty(), "a real conflict must be reported");
+        assert_eq!(
+            one.entries[&fid(4)].name(),
+            Some("from-b"),
+            "device 2 wins the tie"
+        );
+        assert!(
+            !one.conflicts.is_empty(),
+            "a real conflict must be reported"
+        );
     }
 
     #[test]
@@ -565,7 +571,10 @@ mod tests {
         let e = &st.entries[&fid(5)];
         assert_eq!(e.name(), Some("renamed"));
         assert_eq!(e.parent(), Some("photos"));
-        assert!(st.conflicts.is_empty(), "different fields are not a conflict");
+        assert!(
+            st.conflicts.is_empty(),
+            "different fields are not a conflict"
+        );
     }
 
     #[test]
@@ -657,7 +666,10 @@ mod tests {
         // Unknown payload key from an untrusted device.
         let mut weird = Op::rename(stamp(1, 0, 1), fid(1), "x").unwrap();
         weird.payload.insert("__proto__".into(), "x".into());
-        assert_eq!(st.apply(&weird), Err(OpError::UnknownField("__proto__".into())));
+        assert_eq!(
+            st.apply(&weird),
+            Err(OpError::UnknownField("__proto__".into()))
+        );
         // Nil file id.
         assert_eq!(
             st.apply(&Op::delete(stamp(1, 0, 1), FileId::nil()).unwrap()),
@@ -666,13 +678,21 @@ mod tests {
         // Deleted flag must be 0/1.
         let mut bad_flag = Op::delete(stamp(1, 0, 1), fid(1)).unwrap();
         bad_flag.payload.insert("deleted".into(), "yes".into());
-        assert!(matches!(st.apply(&bad_flag), Err(OpError::BadDeletedValue(_))));
+        assert!(matches!(
+            st.apply(&bad_flag),
+            Err(OpError::BadDeletedValue(_))
+        ));
     }
 
     #[test]
     fn op_construction_rejects_fields_the_kind_cannot_write() {
         assert!(matches!(
-            Op::new(stamp(1, 0, 1), OpKind::Rename, fid(1), [(Field::Parent, "x".into())]),
+            Op::new(
+                stamp(1, 0, 1),
+                OpKind::Rename,
+                fid(1),
+                [(Field::Parent, "x".into())]
+            ),
             Err(OpError::FieldNotAllowed { .. })
         ));
     }
