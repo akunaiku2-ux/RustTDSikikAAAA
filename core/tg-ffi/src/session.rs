@@ -177,15 +177,13 @@ pub fn open_session_at(
         });
     }
     let vault = keys.vault(&db_path, &account_id)?;
-    let db_session = Arc::new(
-        vault
-            .open_session(tg_telegram::unix_now_ms())
-            .map_err(|e| BridgeError::SessionUnreadable {
-                reason: e.to_string(),
-            })?,
-    );
-    let pool = grammers_client::SenderPool::new(Arc::clone(&db_session), keys.api_id);
-    let login = LoginSession::new(grammers_client::Client::new(pool.handle));
+    let db_session = Arc::new(vault.open_session(tg_telegram::unix_now_ms()).map_err(|e| {
+        BridgeError::SessionUnreadable {
+            reason: e.to_string(),
+        }
+    })?);
+    let pool = tg_telegram::grammers::SenderPool::new(Arc::clone(&db_session), keys.api_id);
+    let login = LoginSession::new(tg_telegram::grammers::Client::new(pool.handle));
 
     // Build the runtime *before* spawning: the runner must be owned by the same
     // runtime that stays inside `Live`, otherwise dropping the runtime kills
@@ -336,7 +334,7 @@ impl SessionHandle {
 /// A sign-in that yields no usable id is an **error**, not an empty string:
 /// an empty key would merge two accounts into one database row, which is the
 /// kind of silent data corruption this project refuses to ship.
-fn user_account_id(user: Option<grammers_client::peer::User>) -> Result<String, BridgeError> {
+fn user_account_id(user: Option<tg_telegram::grammers::peer::User>) -> Result<String, BridgeError> {
     let id = user
         .ok_or_else(|| BridgeError::SessionUnreadable {
             reason: "signed in without a user object; cannot key the session".into(),
@@ -460,7 +458,16 @@ mod tests {
             Err(BridgeError::InvalidArgument { reason }) => {
                 assert!(reason.contains("closed"), "{reason}")
             }
-            other => panic!("expected a closed-session error, got {other:?}"),
+            Err(BridgeError::Storage { reason }) => {
+                panic!("expected InvalidArgument, got Storage: {reason}")
+            }
+            Err(BridgeError::InvalidConfiguration { reason }) => {
+                panic!("expected InvalidArgument, got InvalidConfiguration: {reason}")
+            }
+            Err(BridgeError::SessionUnreadable { reason }) => {
+                panic!("expected InvalidArgument, got SessionUnreadable: {reason}")
+            }
+            Ok(v) => panic!("expected a closed-session error, got step {}", v.step),
         }
     }
 

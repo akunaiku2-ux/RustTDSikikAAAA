@@ -23,6 +23,11 @@ pub mod snapshot;
 pub mod vault;
 
 pub use crate::ErrorKind as TelegramErrorKind;
+/// The pinned `grammers-client` this crate is built against.
+///
+/// Re-exported so downstream crates (the bridge) use the *same* copy and
+/// cannot accidentally compile against a different version.
+pub use grammers_client as grammers;
 pub use invocation::{
     classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure,
 };
