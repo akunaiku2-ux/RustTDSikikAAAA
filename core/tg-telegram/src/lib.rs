@@ -21,6 +21,7 @@ pub mod session_store;
 pub mod snapshot;
 pub mod vault;
 
+pub use crate::ErrorKind as TelegramErrorKind;
 pub use invocation::{
     classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure,
 };

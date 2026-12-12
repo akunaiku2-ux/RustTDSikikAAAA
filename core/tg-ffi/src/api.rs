@@ -148,7 +148,7 @@ pub async fn default_config_json() -> String {
 ///
 /// Returns a typed error instead of the empty-string convention used in F0, so
 /// Kotlin cannot accidentally treat "failed" as "valid".
-#[export(async_runtime = "tokio")]
+#[export]
 pub fn parse_config_json(json: String) -> Result<AppConfigDto, BridgeError> {
     let cfg: AppConfig =
         serde_json::from_str(&json).map_err(|e| BridgeError::InvalidConfiguration {
@@ -189,7 +189,7 @@ impl From<AppConfig> for AppConfigDto {
 
 /// Validate a part size before an upload starts, so the UI fails fast with a
 /// typed reason instead of after a network round trip.
-#[export(async_runtime = "tokio")]
+#[export]
 pub fn validate_part(name: String, size: u64) -> Result<(), BridgeError> {
     let part = tg_telegram::PartUpload {
         channel: tg_core_types::ChannelId(0),

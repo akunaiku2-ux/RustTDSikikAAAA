@@ -39,6 +39,7 @@ pub async fn default_config_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tg_telegram::TelegramErrorKind as ErrorKind;
 
     #[tokio::test]
     async fn ping_returns_version() {
