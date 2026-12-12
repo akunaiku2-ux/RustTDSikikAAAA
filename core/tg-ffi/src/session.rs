@@ -544,17 +544,29 @@ mod tests {
         };
         assert!(seal_round_trip(db.clone(), keys.clone(), "acct-9".into()).unwrap());
 
-        // The probe is what has to work; the *real* database must still be
-        // empty afterwards (D-040). `probe_vault` on a fresh file would create
-        // the row, so the check is a count, not a probe.
-        let probe_path = dir.join("own-vault.db").to_string_lossy().to_string();
-        let _ = std::fs::remove_file(&probe_path);
-        let vault = keys.vault(&probe_path, "acct-9").unwrap();
+        // The real database must still be empty afterwards (D-040).
+        let vault = keys.vault(&db, "acct-9").unwrap();
         assert!(
             vault.load().expect("fresh vault loads").is_none(),
             "seal_round_trip must not store anything at the path it was given"
         );
+        assert_eq!(
+            tg_telegram::SessionStore::new(&open_store(&db).unwrap())
+                .unwrap()
+                .count()
+                .unwrap(),
+            0,
+            "the user's database must contain zero sessions"
+        );
 
+        // The seal/unseal contract itself is checked on a database of this
+        // test's own, so a wrong key can be shown to fail closed.
+        let probe_path = dir.join("own-vault.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&probe_path);
+        let probe_vault_obj = keys.vault(&probe_path, "acct-9").unwrap();
+        probe_vault_obj
+            .store(&SessionSnapshot::from_default_session_data(), 1_000)
+            .unwrap();
         let probe = probe_vault(probe_path.clone(), keys.clone(), "acct-9".into()).unwrap();
         assert!(probe.has_row && probe.unsealed);
 
