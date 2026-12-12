@@ -128,9 +128,24 @@ reported as a conflict on every fresh device; a delete "shadowed" older
 renames; two fixtures used the nil UUID and a clock that started before the op
 it raced with.
 
-Still to do in F3: live `TgClient` over `SenderPool`/`Client` (upload,
-download range, delete), upload/download engine wiring, and persisting the
-oplog into `tg-store`.
+**Live client adapter (increment 4)** — run `48910399106` `[HASIL-CI]` 6/6,
+`tg-telegram` 78 tests (+11 in `live`):
+11. **`live` adapter**: `upload_stream` → `send_message(..document(..))`,
+    `iter_download` with chunk/skip planning, `delete_messages` batched to 100.
+12. **Pure planning half, unit tested**: exact range plans (aligned, unaligned,
+    clamped at EOF, past-EOF, zero-length), batching that never exceeds the
+    server limit and loses no id, and pre-flight rejection of zero-byte/empty
+    name/>2 GiB parts.
+13. **Measured, not estimated** (D-024): linking the adapter into the shipped
+    bridge raised `libtg_ffi.so` from 633,840 B to **844,424 B**
+    (**+206 KiB**) and the APK by the same amount.
+
+Known gap (D-024): `grammers-client` does not re-export the transport error
+type, so a 404 seen as `Transport` is classified transient, not auth.
+
+F3 core is now complete. Remaining wiring (oplog persistence into `tg-store`,
+upload engine) moves into F4 alongside the UniFFI/Kotlin surface. Temporary
+probes added to `tg-ffi` must be replaced by the real F4 API (D-025).
 
 ## Next steps
 

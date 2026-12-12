@@ -343,3 +343,56 @@ above are the evidence.
 deliberately **not** here yet. This keeps the merge rules testable on any host
 and keeps `tg-store` free of sync logic. Next F3 steps listed in
 `docs/STATUS.md`.
+
+### D-024 · Live grammers adapter landed and *measured* in the APK
+
+`[HASIL-CI]` run `48910399106` (6/6 jobs, APK verify passed). `tg-telegram` now
+depends on `grammers-client 0.12` and `tg-ffi` depends on `tg-telegram`, so the
+adapter is genuinely linked into the shipped `.so` — not dead code that the
+linker drops.
+
+**Measured cost of shipping the real MTProto stack (aarch64, release, lto=thin,
+opt-level=z, strip):**
+
+| Artifact | Before | After | Delta |
+|---|---|---|---|
+| `libtg_ffi.so` | 633,840 B | **844,424 B** | **+210,584 B (+206 KiB)** |
+| APK | 20,778,545 B | **20,989,129 B** | +210,584 B |
+| F2 spike (grammers alone) | 483,296 B | — | — |
+
+So the whole live client costs **206 KiB** on top of the bridge. That is the
+number D-011 promised to deliver and it is now measured end-to-end rather than
+estimated.
+
+**What the adapter does:** `upload_stream` → `send_message(..document(..))`
+returns the real message id; `iter_download` with `chunk_size`/`skip_chunks`
+for exact ranges; `delete_messages` split into batches of 100.
+
+**Design choices with reasons:**
+* Our own `RemoteDocument` implements `Downloadable` instead of reconstructing
+  a grammers `Document` from a message. The trait only needs an
+  `InputFileLocation`; reconstructing grammers internals would have meant
+  guessing constructors, which is exactly the failure mode I hit earlier in
+  this session.
+* The async surface is a separate `TgClientAsync` trait. `TgClient` is
+  synchronous and cannot express these calls, and calling `block_on` inside a
+  Tokio worker would deadlock on device. The async trait is what transfer code
+  should use from now on; `TgClient` remains for synchronous fakes.
+* Transport `BadStatus(404|429)` is classified correctly in the pure
+  classifier, but `grammers-client` does not re-export
+  `sender::transport::Error`, so the enum-level bridge maps `Transport` to
+  plain I/O. Honest gap: a 404 arriving as `Transport` is treated as
+  transient until we either use the type through `grammers-mtsender` directly
+  or grammers re-exports it. Recorded, not hidden.
+
+**Still unproven:** no live Telegram connection was ever made from CI (no
+account, no API id). Every network path above is exercised only for
+*compilation* and for its pure planning half.
+
+### D-025 · TEMPORARY bridge probes must be removed before F4
+
+To force the linker to keep the adapter, `tg-ffi` gained two exported
+functions: `probe_range_plan` and `probe_classify_message`. They are labeled
+TEMPORARY in the source. They must be replaced by the real F4 API surface
+(session status, upload job control) or deleted before F4 exits; leaving them
+would put dead surface in the shipped Kotlin bindings.
