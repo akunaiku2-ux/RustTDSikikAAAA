@@ -24,9 +24,9 @@ use std::io::{Read, Seek, SeekFrom};
 /// (`4 + json_len`), because every record offset is measured from there.
 pub fn read_header<R: Read>(reader: &mut R) -> CoreResult<(ObjectHeader, u64)> {
     let mut len_bytes = [0u8; 4];
-    reader
-        .read_exact(&mut len_bytes)
-        .map_err(|e| CoreError::InvalidArgument(format!("blob shorter than its length prefix: {e}")))?;
+    reader.read_exact(&mut len_bytes).map_err(|e| {
+        CoreError::InvalidArgument(format!("blob shorter than its length prefix: {e}"))
+    })?;
     let json_len = u32::from_le_bytes(len_bytes) as usize;
     if json_len > crate::MAX_HEADER_BYTES {
         return Err(CoreError::InvalidArgument(format!(
@@ -35,9 +35,9 @@ pub fn read_header<R: Read>(reader: &mut R) -> CoreResult<(ObjectHeader, u64)> {
         )));
     }
     let mut json = vec![0u8; json_len];
-    reader
-        .read_exact(&mut json)
-        .map_err(|e| CoreError::InvalidArgument(format!("blob truncated inside the header: {e}")))?;
+    reader.read_exact(&mut json).map_err(|e| {
+        CoreError::InvalidArgument(format!("blob truncated inside the header: {e}"))
+    })?;
     let header = ObjectHeader::from_bytes(&json)?;
     Ok((header, 4 + json_len as u64))
 }
@@ -275,7 +275,9 @@ mod tests {
         let wrong = Key32::from_bytes([0x77u8; 32]);
         let mut cursor = Cursor::new(blob);
         match decrypt_range(&mut cursor, &wrong, 0, 100) {
-            Err(CoreError::Integrity(msg)) => assert!(msg.contains("failed authentication"), "{msg}"),
+            Err(CoreError::Integrity(msg)) => {
+                assert!(msg.contains("failed authentication"), "{msg}")
+            }
             other => panic!("expected Integrity, got {other:?}"),
         }
     }
@@ -284,7 +286,10 @@ mod tests {
     fn the_eof_contract_matches_the_in_memory_api() {
         let (blob, key) = sealed(1000, 64 * 1024);
         let mut cursor = Cursor::new(blob);
-        assert!(decrypt_range(&mut cursor, &key, 1001, 10).is_err(), "past EOF");
+        assert!(
+            decrypt_range(&mut cursor, &key, 1001, 10).is_err(),
+            "past EOF"
+        );
         let clamped = decrypt_range(&mut cursor, &key, 995, 100).unwrap();
         assert_eq!(clamped.plaintext.len(), 5);
         let empty = decrypt_range(&mut cursor, &key, 1000, 10).unwrap();
@@ -299,7 +304,10 @@ mod tests {
         // to different bytes.
         let (blob, key) = sealed(10_000, 64 * 1024);
         let len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-        let messy = format!("  {}", String::from_utf8_lossy(&blob[4..4 + len]).to_string());
+        let messy = format!(
+            "  {}",
+            String::from_utf8_lossy(&blob[4..4 + len]).to_string()
+        );
         let mut tampered = Vec::new();
         tampered.extend_from_slice(&(messy.len() as u32).to_le_bytes());
         tampered.extend_from_slice(messy.as_bytes());

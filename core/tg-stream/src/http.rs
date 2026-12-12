@@ -95,7 +95,9 @@ pub fn parse_request(block: &str) -> Result<Request, RequestError> {
             continue;
         }
         let Some((name, value)) = line.split_once(':') else {
-            return Err(RequestError::Malformed(format!("header without colon: {line:?}")));
+            return Err(RequestError::Malformed(format!(
+                "header without colon: {line:?}"
+            )));
         };
         let value = value.trim();
         // Only the first occurrence wins; duplicate Range headers are a
@@ -146,7 +148,11 @@ pub fn route(request: &Request, entity_len: u64, allowed: impl Fn(&str) -> bool)
         return Action::NotFound;
     }
     // The method was validated at parse time, so this is a `GET` or `HEAD`.
-    match request.range.as_deref().map(|value| crate::range::parse_range(value, entity_len)) {
+    match request
+        .range
+        .as_deref()
+        .map(|value| crate::range::parse_range(value, entity_len))
+    {
         None | Some(crate::range::RangeOutcome::None) => Action::Full,
         Some(crate::range::RangeOutcome::Satisfiable(r)) => Action::Partial {
             offset: r.start,
@@ -259,7 +265,10 @@ mod tests {
 
     #[test]
     fn an_oversized_header_block_is_refused_before_parsing() {
-        let huge = format!("GET /x HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_HEADER_BYTES));
+        let huge = format!(
+            "GET /x HTTP/1.1\r\nX: {}\r\n\r\n",
+            "a".repeat(MAX_HEADER_BYTES)
+        );
         assert_eq!(parse_request(&huge), Err(RequestError::TooLarge));
     }
 
@@ -275,7 +284,13 @@ mod tests {
         let denied = route(&r, 10_000, |_| false);
         assert_eq!(denied, Action::NotFound);
         let allowed = route(&r, 10_000, |path| path.starts_with("/v1/s/abc/"));
-        assert_eq!(allowed, Action::Partial { offset: 0, len: 1024 });
+        assert_eq!(
+            allowed,
+            Action::Partial {
+                offset: 0,
+                len: 1024
+            }
+        );
     }
 
     #[test]
@@ -287,20 +302,32 @@ mod tests {
     #[test]
     fn a_query_string_does_not_break_the_path_match() {
         let r = parsed("GET /f?t=1234 HTTP/1.1\r\nRange: bytes=0-9\r\n\r\n");
-        assert_eq!(route(&r, 100, |p| p == "/f"), Action::Partial { offset: 0, len: 10 });
+        assert_eq!(
+            route(&r, 100, |p| p == "/f"),
+            Action::Partial { offset: 0, len: 10 }
+        );
     }
 
     #[test]
     fn a_206_response_carries_the_exact_content_range() {
         let head = head_for(
-            &Action::Partial { offset: 1000, len: 500 },
+            &Action::Partial {
+                offset: 1000,
+                len: 500,
+            },
             10_000,
             "video/mp4",
             500,
             &[],
         );
-        assert!(head.starts_with("HTTP/1.1 206 Partial Content\r\n"), "{head}");
-        assert!(head.contains("Content-Range: bytes 1000-1499/10000\r\n"), "{head}");
+        assert!(
+            head.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains("Content-Range: bytes 1000-1499/10000\r\n"),
+            "{head}"
+        );
         assert!(head.contains("Content-Length: 500\r\n"));
         assert!(head.contains("Accept-Ranges: bytes\r\n"));
         assert!(head.contains("Content-Type: video/mp4\r\n"));
@@ -317,7 +344,13 @@ mod tests {
 
     #[test]
     fn a_405_response_advertises_the_allowed_methods() {
-        let head = head_for(&Action::MethodNotAllowed("POST".into()), 0, "text/plain", 0, &[]);
+        let head = head_for(
+            &Action::MethodNotAllowed("POST".into()),
+            0,
+            "text/plain",
+            0,
+            &[],
+        );
         assert!(head.starts_with("HTTP/1.1 405"));
         assert!(head.contains("Allow: GET, HEAD\r\n"));
     }
@@ -329,7 +362,10 @@ mod tests {
             10,
             "video/mp4",
             10,
-            &[("Content-Disposition", "inline; filename=\"a.mp4\"".to_string())],
+            &[(
+                "Content-Disposition",
+                "inline; filename=\"a.mp4\"".to_string(),
+            )],
         );
         assert!(head.contains("Content-Disposition: inline; filename=\"a.mp4\"\r\n"));
     }

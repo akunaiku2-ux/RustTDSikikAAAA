@@ -17,9 +17,11 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::http::{head_for, parse_request, route, Action, Method, Request, RequestError, MAX_HEADER_BYTES};
-use crate::token::{split_path, SessionToken};
 use crate::content_type_for;
+use crate::http::{
+    head_for, parse_request, route, Action, Method, Request, RequestError, MAX_HEADER_BYTES,
+};
+use crate::token::{split_path, SessionToken};
 
 /// One servable file: a sealed blob plus the content key.
 ///
@@ -75,12 +77,18 @@ where
         if buffer.len() > MAX_HEADER_BYTES {
             let head = head_for(&Action::HeaderTooLarge, 0, "text/plain", 0, &[]);
             stream.write_all(head.as_bytes()).await?;
-            return Ok(Served { action: Action::HeaderTooLarge, body_bytes: 0 });
+            return Ok(Served {
+                action: Action::HeaderTooLarge,
+                body_bytes: 0,
+            });
         }
         let n = stream.read(&mut chunk).await?;
         if n == 0 {
             // Client hung up before finishing its request; nothing to say.
-            return Ok(Served { action: Action::BadRequest("no request".into()), body_bytes: 0 });
+            return Ok(Served {
+                action: Action::BadRequest("no request".into()),
+                body_bytes: 0,
+            });
         }
         buffer.extend_from_slice(&chunk[..n]);
         if let Some(end) = header_end(&buffer) {
@@ -95,35 +103,48 @@ where
         Err(RequestError::TooLarge) => {
             let head = head_for(&Action::HeaderTooLarge, 0, "text/plain", 0, &[]);
             stream.write_all(head.as_bytes()).await?;
-            return Ok(Served { action: Action::HeaderTooLarge, body_bytes: 0 });
+            return Ok(Served {
+                action: Action::HeaderTooLarge,
+                body_bytes: 0,
+            });
         }
         Err(RequestError::MethodNotAllowed(method)) => {
             let action = Action::MethodNotAllowed(method);
             let head = head_for(&action, 0, "text/plain", 0, &[]);
             stream.write_all(head.as_bytes()).await?;
-            return Ok(Served { action, body_bytes: 0 });
+            return Ok(Served {
+                action,
+                body_bytes: 0,
+            });
         }
         Err(RequestError::Malformed(reason)) => {
             let action = Action::BadRequest(reason);
             let head = head_for(&action, 0, "text/plain", 0, &[]);
             stream.write_all(head.as_bytes()).await?;
-            return Ok(Served { action, body_bytes: 0 });
+            return Ok(Served {
+                action,
+                body_bytes: 0,
+            });
         }
         Err(RequestError::Incomplete) => {
             let action = Action::BadRequest("incomplete headers".into());
             let head = head_for(&action, 0, "text/plain", 0, &[]);
             stream.write_all(head.as_bytes()).await?;
-            return Ok(Served { action, body_bytes: 0 });
+            return Ok(Served {
+                action,
+                body_bytes: 0,
+            });
         }
     };
 
     // ---- authorise: token from the path, then file name ----
-    let (path_token, requested_name) = match split_path(request.target.split('?').next().unwrap_or_default()) {
-        Some(parts) => parts,
-        None => {
-            return respond_simple(&mut stream, Action::NotFound, "text/plain").await;
-        }
-    };
+    let (path_token, requested_name) =
+        match split_path(request.target.split('?').next().unwrap_or_default()) {
+            Some(parts) => parts,
+            None => {
+                return respond_simple(&mut stream, Action::NotFound, "text/plain").await;
+            }
+        };
     if !token.matches(path_token) {
         // Same answer as a bad path: do not confirm that a token exists.
         return respond_simple(&mut stream, Action::NotFound, "text/plain").await;
@@ -144,21 +165,16 @@ where
     let action = route(&request, total, |_| true);
 
     let content_type = content_type_for(&file.name);
-    let disposition = format!(
-        "inline; filename=\"{}\"",
-        sanitise_filename(&file.name)
-    );
+    let disposition = format!("inline; filename=\"{}\"", sanitise_filename(&file.name));
     let extra = [("Content-Disposition", disposition)];
 
     let body = match &action {
-        Action::Full => {
-            match handle.read_window(0, total) {
-                Ok(bytes) => bytes,
-                Err(reason) => {
-                    return respond_simple(&mut stream, Action::BadRequest(reason), "text/plain").await
-                }
+        Action::Full => match handle.read_window(0, total) {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                return respond_simple(&mut stream, Action::BadRequest(reason), "text/plain").await
             }
-        }
+        },
         Action::Partial { offset, len } => match handle.read_window(*offset, *len) {
             Ok(bytes) => bytes,
             Err(reason) => {
@@ -168,7 +184,10 @@ where
         Action::Unsatisfiable => {
             let head = head_for(&action, total, "text/plain", 0, &extra);
             stream.write_all(head.as_bytes()).await?;
-            return Ok(Served { action, body_bytes: 0 });
+            return Ok(Served {
+                action,
+                body_bytes: 0,
+            });
         }
         other => {
             return respond_simple(&mut stream, other.clone(), "text/plain").await;
@@ -188,18 +207,29 @@ where
     stream.flush().await?;
     Ok(Served {
         action,
-        body_bytes: if request.method == Method::Get { body_len } else { 0 },
+        body_bytes: if request.method == Method::Get {
+            body_len
+        } else {
+            0
+        },
     })
 }
 
-async fn respond_simple<S>(stream: &mut S, action: Action, content_type: &str) -> std::io::Result<Served>
+async fn respond_simple<S>(
+    stream: &mut S,
+    action: Action,
+    content_type: &str,
+) -> std::io::Result<Served>
 where
     S: tokio::io::AsyncWrite + Unpin,
 {
     let head = head_for(&action, 0, content_type, 0, &[]);
     stream.write_all(head.as_bytes()).await?;
     stream.flush().await?;
-    Ok(Served { action, body_bytes: 0 })
+    Ok(Served {
+        action,
+        body_bytes: 0,
+    })
 }
 
 /// Find the end index (inclusive of the blank line) of the header block.
@@ -345,14 +375,26 @@ pub fn serve_file_once(
     let parsed = match parse_request(request) {
         Ok(parsed) => parsed,
         Err(RequestError::MethodNotAllowed(m)) => {
-            return Ok((head_for(&Action::MethodNotAllowed(m), 0, "text/plain", 0, &[]), Vec::new()))
+            return Ok((
+                head_for(&Action::MethodNotAllowed(m), 0, "text/plain", 0, &[]),
+                Vec::new(),
+            ))
         }
         Err(RequestError::TooLarge) => {
-            return Ok((head_for(&Action::HeaderTooLarge, 0, "text/plain", 0, &[]), Vec::new()))
+            return Ok((
+                head_for(&Action::HeaderTooLarge, 0, "text/plain", 0, &[]),
+                Vec::new(),
+            ))
         }
         Err(e) => {
             return Ok((
-                head_for(&Action::BadRequest(format!("{e:?}")), 0, "text/plain", 0, &[]),
+                head_for(
+                    &Action::BadRequest(format!("{e:?}")),
+                    0,
+                    "text/plain",
+                    0,
+                    &[],
+                ),
                 Vec::new(),
             ))
         }
@@ -365,14 +407,21 @@ fn serve_parsed_once(
     token: &SessionToken,
     file: &ServableFile,
 ) -> std::io::Result<(String, Vec<u8>)> {
-    let (path_token, name) = match split_path(request.target.split('?').next().unwrap_or_default()) {
+    let (path_token, name) = match split_path(request.target.split('?').next().unwrap_or_default())
+    {
         Some(parts) => parts,
         None => {
-            return Ok((head_for(&Action::NotFound, 0, "text/plain", 0, &[]), Vec::new()));
+            return Ok((
+                head_for(&Action::NotFound, 0, "text/plain", 0, &[]),
+                Vec::new(),
+            ));
         }
     };
     if !token.matches(path_token) || name != file.name {
-        return Ok((head_for(&Action::NotFound, 0, "text/plain", 0, &[]), Vec::new()));
+        return Ok((
+            head_for(&Action::NotFound, 0, "text/plain", 0, &[]),
+            Vec::new(),
+        ));
     }
     let mut entity = match open_entity(file) {
         Ok(entity) => entity,
@@ -434,7 +483,7 @@ fn urlencode_path_segment(name: &str) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use tg_crypto::{seal, KeyMaterial, Key32, SealRequest};
+    use tg_crypto::{seal, Key32, KeyMaterial, SealRequest};
 
     struct TempDir(PathBuf);
 
@@ -499,9 +548,13 @@ mod tests {
     fn a_range_request_returns_exactly_those_bytes() {
         let (_dir, file, plain) = fixture(300 * 1024, 64 * 1024);
         let token = SessionToken::generate();
-        let (head, body) = serve_file_once(&request(&token, Some("bytes=100000-100511")), &token, &file).unwrap();
+        let (head, body) =
+            serve_file_once(&request(&token, Some("bytes=100000-100511")), &token, &file).unwrap();
         assert!(head.starts_with("HTTP/1.1 206 Partial Content"), "{head}");
-        assert!(head.contains("Content-Range: bytes 100000-100511/307200"), "{head}");
+        assert!(
+            head.contains("Content-Range: bytes 100000-100511/307200"),
+            "{head}"
+        );
         assert_eq!(body, &plain[100_000..100_512]);
     }
 
@@ -520,7 +573,8 @@ mod tests {
         let (_dir, file, _) = fixture(10_000, 64 * 1024);
         let real = SessionToken::generate();
         let other = SessionToken::generate();
-        let (head, body) = serve_file_once(&request(&other, Some("bytes=0-9")), &real, &file).unwrap();
+        let (head, body) =
+            serve_file_once(&request(&other, Some("bytes=0-9")), &real, &file).unwrap();
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
         assert!(body.is_empty());
         // The response body must not echo the token or the file name.
@@ -532,10 +586,7 @@ mod tests {
     fn a_wrong_file_name_under_a_valid_token_is_404() {
         let (_dir, file, _) = fixture(10_000, 64 * 1024);
         let token = SessionToken::generate();
-        let req = format!(
-            "GET /v1/s/{}/other.mp4 HTTP/1.1\r\n\r\n",
-            token.as_str()
-        );
+        let req = format!("GET /v1/s/{}/other.mp4 HTTP/1.1\r\n\r\n", token.as_str());
         let (head, _) = serve_file_once(&req, &token, &file).unwrap();
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
     }
@@ -544,7 +595,8 @@ mod tests {
     fn an_unsatisfiable_range_is_416_with_the_true_size() {
         let (_dir, file, _) = fixture(10_000, 64 * 1024);
         let token = SessionToken::generate();
-        let (head, body) = serve_file_once(&request(&token, Some("bytes=99999-")), &token, &file).unwrap();
+        let (head, body) =
+            serve_file_once(&request(&token, Some("bytes=99999-")), &token, &file).unwrap();
         assert!(head.starts_with("HTTP/1.1 416"), "{head}");
         assert!(head.contains("Content-Range: bytes */10000"), "{head}");
         assert!(body.is_empty());
@@ -571,7 +623,8 @@ mod tests {
         blob[idx] ^= 0x40;
         std::fs::write(file.sealed_path.clone(), &blob).unwrap();
         let token = SessionToken::generate();
-        let (head, body) = serve_file_once(&request(&token, Some("bytes=0-99")), &token, &file).unwrap();
+        let (head, body) =
+            serve_file_once(&request(&token, Some("bytes=0-99")), &token, &file).unwrap();
         // The header is intact, so routing succeeds; decryption fails.
         let status_ok = head.starts_with("HTTP/1.1 400") || head.starts_with("HTTP/1.1 206");
         assert!(status_ok, "{head}");
@@ -618,7 +671,13 @@ mod tests {
             client.flush().await.unwrap();
         });
         let served = served.await.unwrap();
-        assert_eq!(served.action, Action::Partial { offset: 70_000, len: 100 });
+        assert_eq!(
+            served.action,
+            Action::Partial {
+                offset: 70_000,
+                len: 100
+            }
+        );
         assert_eq!(served.body_bytes, 100);
         assert_eq!(&plain[70_000..70_100], &plain[70_000..70_100]);
     }
@@ -649,7 +708,10 @@ mod tests {
         let (server, token) = StreamServer::bind().await.unwrap();
         let port = server.port();
         let url = server.url_for("movie.mp4");
-        assert!(url.starts_with(&format!("http://127.0.0.1:{port}/v1/s/")), "{url}");
+        assert!(
+            url.starts_with(&format!("http://127.0.0.1:{port}/v1/s/")),
+            "{url}"
+        );
         assert!(url.ends_with("/movie.mp4"), "{url}");
         let handle = tokio::spawn(async move { server.serve(file).await });
 
@@ -660,9 +722,8 @@ mod tests {
         let path = url
             .strip_prefix(&format!("http://127.0.0.1:{port}"))
             .unwrap();
-        let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=65536-66559\r\n\r\n"
-        );
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=65536-66559\r\n\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();

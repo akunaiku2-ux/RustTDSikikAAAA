@@ -167,7 +167,10 @@ mod tests {
 
     #[test]
     fn a_start_past_the_entity_is_unsatisfiable() {
-        assert_eq!(parse_range("bytes=1000-", 1000), RangeOutcome::Unsatisfiable);
+        assert_eq!(
+            parse_range("bytes=1000-", 1000),
+            RangeOutcome::Unsatisfiable
+        );
         assert_eq!(
             parse_range("bytes=1000-1010", 1000),
             RangeOutcome::Unsatisfiable
@@ -222,7 +225,10 @@ mod tests {
     #[test]
     fn u64_max_style_values_do_not_overflow() {
         assert_eq!(ok("bytes=0-18446744073709551615", 1000).end, 999);
-        assert_eq!(parse_range("bytes=18446744073709551615-", 1000), RangeOutcome::Unsatisfiable);
+        assert_eq!(
+            parse_range("bytes=18446744073709551615-", 1000),
+            RangeOutcome::Unsatisfiable
+        );
         let r = ok("bytes=-18446744073709551615", 1000);
         assert_eq!((r.start, r.end), (0, 999));
     }

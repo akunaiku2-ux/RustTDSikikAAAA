@@ -29,9 +29,7 @@ impl SessionToken {
     pub fn generate() -> Self {
         let mut bytes = [0u8; TOKEN_BYTES];
         rand::rng().fill_bytes(&mut bytes);
-        Self(
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
-        )
+        Self(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
     }
 
     /// Wrap an existing token (tests, and a caller that persisted one — which
@@ -121,6 +119,9 @@ mod tests {
         assert_eq!(split_path("/v1/x/tok/file.mp4"), None);
         // A path with `..` is still *structurally* valid; the server never maps
         // paths to the filesystem, so there is nothing to traverse.
-        assert_eq!(split_path("/v1/s/tok/../../etc/passwd"), Some(("tok", "../../etc/passwd")));
+        assert_eq!(
+            split_path("/v1/s/tok/../../etc/passwd"),
+            Some(("tok", "../../etc/passwd"))
+        );
     }
 }

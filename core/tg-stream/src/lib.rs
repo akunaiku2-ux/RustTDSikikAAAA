@@ -74,6 +74,9 @@ mod tests {
         assert_eq!(content_type_for("Movie.MP4"), "video/mp4");
         assert_eq!(content_type_for("a.mkv"), "video/x-matroska");
         assert_eq!(content_type_for("no-extension"), "application/octet-stream");
-        assert_eq!(content_type_for("archive.tar.gz"), "application/octet-stream");
+        assert_eq!(
+            content_type_for("archive.tar.gz"),
+            "application/octet-stream"
+        );
     }
 }
