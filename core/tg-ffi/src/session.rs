@@ -216,7 +216,7 @@ impl SessionHandle {
         self.with_live(|live| {
             live.runtime
                 .block_on(async { live.login.is_authorized().await })
-                .map_err(|f| BridgeError::from(f))
+                .map_err(BridgeError::from)
         })
     }
 
@@ -542,7 +542,21 @@ mod tests {
             Err(BridgeError::InvalidArgument { reason }) => {
                 assert!(reason.contains("account id"), "{reason}")
             }
-            other => panic!("expected InvalidArgument, got {other:?}"),
+            Err(BridgeError::Storage { reason }) => {
+                panic!("expected InvalidArgument, got Storage: {reason}")
+            }
+            Err(BridgeError::InvalidConfiguration { reason }) => {
+                panic!("expected InvalidArgument, got InvalidConfiguration: {reason}")
+            }
+            Err(BridgeError::SessionUnreadable { reason }) => {
+                panic!("expected InvalidArgument, got SessionUnreadable: {reason}")
+            }
+            Ok(handle) => {
+                // The guard must fire before any I/O; reaching this branch means
+                // a session was opened with a blank account id.
+                let _ = handle.close();
+                panic!("blank account id was accepted");
+            }
         }
     }
 }
