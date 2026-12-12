@@ -35,7 +35,9 @@ jobs:
         working-directory: core
         run: |
           set -euo pipefail
-          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          # Always refresh: a committed lock that predates a new workspace
+          # crate silently under-specifies the build (seen with tg-spike).
+          cargo generate-lockfile
           cargo fmt --all || true
       - name: Commit lockfile/formatting (github-actions[bot])
         run: |
@@ -93,6 +95,13 @@ jobs:
         run: |
           set -euo pipefail
           echo "committed Cargo.lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages"
+          committed_missing=0
+          for pkg in tg-spike tg-telegram tg-transfer tg-chunk; do
+            grep -q "^name = \"$pkg\"" Cargo.lock || committed_missing=1
+          done
+          if [ "$committed_missing" = "1" ]; then
+            echo "::warning title=Cargo.lock incomplete::a workspace crate is absent from the committed lock; bootstrap-locks regenerates and commits it in this run"
+          fi
           if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
             echo "::warning title=Cargo.lock stale::manifest changed without a lock update; regenerated below and committed by bootstrap-locks"
           fi
