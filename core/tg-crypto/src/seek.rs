@@ -202,18 +202,27 @@ mod tests {
         }
     }
 
+    /// Seal a fixture and return the blob plus the **content key**.
+    ///
+    /// The distinction matters (D-031): the vault key only opens a *slot*, and
+    /// the slot yields a per-object random content key. An earlier version of
+    /// this helper returned the vault key, and every test failed with
+    /// "record 0 failed authentication" — a good demonstration that the two
+    /// keys are genuinely different things and not a cosmetic split.
     fn sealed(len: usize, chunk: u32) -> (Vec<u8>, Key32) {
         let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        let key = Key32::from_bytes([0x31u8; 32]);
+        let vault = Key32::from_bytes([0x31u8; 32]);
         let sealed = seal(SealRequest {
             plaintext: &data,
             name: "movie.mp4",
             mime: Some("video/mp4"),
             chunk_size: Some(chunk),
-            key_material: vec![crate::KeyMaterial::Vault(key.clone())],
+            key_material: vec![crate::KeyMaterial::Vault(vault.clone())],
         })
         .unwrap();
-        (sealed.blob, key)
+        let content = crate::open_content_key(&sealed.header, &crate::KeyMaterial::Vault(vault))
+            .expect("the vault key opens its own slot");
+        (sealed.blob, content)
     }
 
     #[test]

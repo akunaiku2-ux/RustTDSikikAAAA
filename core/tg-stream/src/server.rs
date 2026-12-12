@@ -509,21 +509,24 @@ mod tests {
     fn fixture(len: usize, chunk: u32) -> (TempDir, ServableFile, Vec<u8>) {
         let dir = TempDir::new("serv");
         let plain: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        let key = Key32::from_bytes([0x5Au8; 32]);
+        let vault = Key32::from_bytes([0x5Au8; 32]);
         let sealed = seal(SealRequest {
             plaintext: &plain,
             name: "movie.mp4",
             mime: Some("video/mp4"),
             chunk_size: Some(chunk),
-            key_material: vec![KeyMaterial::Vault(key.clone())],
+            key_material: vec![KeyMaterial::Vault(vault.clone())],
         })
         .unwrap();
+        // The server needs the *content* key, not the vault key (D-031).
+        let content_key =
+            tg_crypto::open_content_key(&sealed.header, &KeyMaterial::Vault(vault)).unwrap();
         let path = dir.path("movie.tgce");
         std::fs::write(&path, &sealed.blob).unwrap();
         let file = ServableFile {
             name: "movie.mp4".into(),
             sealed_path: path,
-            content_key: key,
+            content_key,
         };
         (dir, file, plain)
     }
