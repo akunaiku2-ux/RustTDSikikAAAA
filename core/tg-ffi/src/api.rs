@@ -315,7 +315,10 @@ mod tests {
             store.put("acct-1", &sealed, 1_000).unwrap();
         }
         let status = core_status_at(path.clone()).await.expect("db reopens");
-        assert_eq!(status.stored_sessions, 1, "count must come from the database");
+        assert_eq!(
+            status.stored_sessions, 1,
+            "count must come from the database"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
