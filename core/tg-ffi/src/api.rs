@@ -23,14 +23,18 @@ use uniffi::export;
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum BridgeError {
     /// A caller-supplied value was rejected before any work was done.
-    #[error("invalid argument: {message}")]
-    InvalidArgument { message: String },
+    ///
+    /// The payload field is named `reason`, not `message`: UniFFI 0.28.3
+    /// generates `override val message` for field-carrying error variants, so a
+    /// field literally called `message` is a Kotlin redeclaration error.
+    #[error("invalid argument: {reason}")]
+    InvalidArgument { reason: String },
     /// Configuration JSON did not parse or did not validate.
-    #[error("invalid configuration: {message}")]
-    InvalidConfiguration { message: String },
+    #[error("invalid configuration: {reason}")]
+    InvalidConfiguration { reason: String },
     /// The sealed session could not be opened (wrong key, tampered row).
-    #[error("session could not be opened: {message}")]
-    SessionUnreadable { message: String },
+    #[error("session could not be opened: {reason}")]
+    SessionUnreadable { reason: String },
 }
 
 /// A download range translated into iterator settings (server-side units).
@@ -152,11 +156,11 @@ pub async fn default_config_json() -> String {
 pub fn parse_config_json(json: String) -> Result<AppConfigDto, BridgeError> {
     let cfg: AppConfig =
         serde_json::from_str(&json).map_err(|e| BridgeError::InvalidConfiguration {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
     cfg.validate()
         .map_err(|e| BridgeError::InvalidConfiguration {
-            message: e.to_string(),
+            reason: e.to_string(),
         })?;
     Ok(AppConfigDto::from(cfg))
 }
@@ -197,7 +201,9 @@ pub fn validate_part(name: String, size: u64) -> Result<(), BridgeError> {
         size,
     };
     tg_telegram::validate_part(&part)
-        .map_err(|e| BridgeError::InvalidArgument { message: e.message })
+        .map_err(|e| BridgeError::InvalidArgument {
+            reason: e.message,
+        })
 }
 
 #[cfg(test)]
@@ -242,8 +248,8 @@ mod tests {
         };
         let json = serde_json::to_string(&cfg).unwrap();
         match parse_config_json(json) {
-            Err(BridgeError::InvalidConfiguration { message }) => {
-                assert!(message.contains("part_size_bytes"), "{message}")
+            Err(BridgeError::InvalidConfiguration { reason }) => {
+                assert!(reason.contains("part_size_bytes"), "{reason}")
             }
             other => panic!("expected InvalidConfiguration, got {other:?}"),
         }

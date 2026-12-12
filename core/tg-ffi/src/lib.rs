@@ -82,8 +82,8 @@ mod tests {
     #[test]
     fn bad_config_json_is_a_typed_error_not_empty_string() {
         match parse_config_json("{not json".into()) {
-            Err(BridgeError::InvalidConfiguration { message }) => {
-                assert!(!message.is_empty())
+            Err(BridgeError::InvalidConfiguration { reason }) => {
+                assert!(!reason.is_empty())
             }
             other => panic!("expected InvalidConfiguration, got {other:?}"),
         }
@@ -92,8 +92,8 @@ mod tests {
     #[test]
     fn part_validation_rejects_zero_bytes_with_a_reason() {
         match validate_part("a.bin".into(), 0) {
-            Err(BridgeError::InvalidArgument { message }) => {
-                assert!(message.contains("zero"), "{message}")
+            Err(BridgeError::InvalidArgument { reason }) => {
+                assert!(reason.contains("zero"), "{reason}")
             }
             other => panic!("expected InvalidArgument, got {other:?}"),
         }
