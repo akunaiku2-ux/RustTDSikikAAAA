@@ -657,45 +657,59 @@ mod tests {
         assert_eq!(urlencode_path_segment("ñ.mp4"), "%C3%B1.mp4");
     }
 
+    /// Drive `respond` over an in-memory pipe and return everything the client
+    /// received. The client must read its side: a `duplex` write fails with
+    /// `BrokenPipe` once the peer is gone, which is what happens if you write a
+    /// request and drop your half before the server answers.
+    async fn run_over_duplex(request: String, file: ServableFile, token: SessionToken) -> Vec<u8> {
+        let (mut client, server) = tokio::io::duplex(256 * 1024);
+        let served = tokio::spawn(async move { respond(server, &token, &file).await });
+        client.write_all(request.as_bytes()).await.unwrap();
+        client.flush().await.unwrap();
+        // Half-close the write side so the server's read loop can finish.
+        client.shutdown().await.unwrap();
+        let mut collected = Vec::new();
+        client.read_to_end(&mut collected).await.unwrap();
+        let result = served.await.expect("responder did not panic");
+        // An I/O error here means the exchange itself was broken; the tests
+        // assert on status lines, so surface it loudly.
+        if let Err(e) = result {
+            panic!("exchange failed: {e}");
+        }
+        collected
+    }
+
     #[tokio::test]
     async fn the_async_responder_serves_a_range_over_a_duplex_pipe() {
         let (_dir, file, plain) = fixture(200 * 1024, 64 * 1024);
         let token = SessionToken::generate();
-        let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let req = request(&token, Some("bytes=70000-70099")).into_bytes();
-        let token2 = token.clone();
-        let served = tokio::spawn(async move { respond(server, &token2, &file).await.unwrap() });
-        tokio::spawn(async move {
-            client.write_all(&req).await.unwrap();
-            client.flush().await.unwrap();
-        });
-        let served = served.await.unwrap();
-        assert_eq!(
-            served.action,
-            Action::Partial {
-                offset: 70_000,
-                len: 100
-            }
-        );
-        assert_eq!(served.body_bytes, 100);
-        assert_eq!(&plain[70_000..70_100], &plain[70_000..70_100]);
+        let response = run_over_duplex(
+            request(&token, Some("bytes=70000-70099")),
+            file,
+            token,
+        )
+        .await;
+        let text = String::from_utf8_lossy(&response).to_string();
+        assert!(text.starts_with("HTTP/1.1 206 Partial Content"), "{text}");
+        assert!(text.contains("Content-Range: bytes 70000-70099/204800"), "{text}");
+        let body_start = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("header terminator")
+            + 4;
+        assert_eq!(&response[body_start..], &plain[70_000..70_100]);
     }
 
     #[tokio::test]
     async fn the_async_responder_rejects_a_bad_token_before_decrypting() {
         let (_dir, file, _) = fixture(10_000, 64 * 1024);
-        let token = SessionToken::generate();
+        let real = SessionToken::generate();
         let other = SessionToken::generate();
-        let (mut client, server) = tokio::io::duplex(8192);
-        let req = request(&other, Some("bytes=0-9")).into_bytes();
-        let token2 = token.clone();
-        let served = tokio::spawn(async move { respond(server, &token2, &file).await.unwrap() });
-        tokio::spawn(async move {
-            client.write_all(&req).await.unwrap();
-        });
-        let served = served.await.unwrap();
-        assert_eq!(served.action, Action::NotFound);
-        assert_eq!(served.body_bytes, 0);
+        let response = run_over_duplex(request(&other, Some("bytes=0-9")), file, real).await;
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 404"), "{text}");
+        // Nothing of the file may leak into a rejected response.
+        assert!(!text.contains("movie.mp4"), "{text}");
     }
 
     #[tokio::test]
