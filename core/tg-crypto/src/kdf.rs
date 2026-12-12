@@ -48,7 +48,11 @@ pub fn derive_content_key(
     }
     let params = argon2::Params::new(m_cost_kib, t_cost, p_cost, Some(32))
         .map_err(|e| CoreError::InvalidArgument(format!("argon2 params: {e}")))?;
-    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let argon = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        params,
+    );
     let mut out = [0u8; 32];
     argon
         .hash_password_into(passphrase.as_bytes(), salt, &mut out)
@@ -78,11 +82,7 @@ pub fn derive_from_vault_key(vault_key: &Key32, salt: &[u8]) -> CoreResult<Key32
 /// ciphertext, so the *length* of a filename is not recoverable from the
 /// header. (A fixed-size padding scheme would be stronger still; it is not
 /// worth the complexity for a name, and the spec records the trade-off.)
-pub fn name_keystream(
-    content_key: &Key32,
-    nonce_prefix: &[u8; 16],
-    len: usize,
-) -> CoreResult<Vec<u8>> {
+pub fn name_keystream(content_key: &Key32, nonce_prefix: &[u8; 16], len: usize) -> CoreResult<Vec<u8>> {
     let hk = Hkdf::<Sha256>::new(Some(nonce_prefix), content_key.as_bytes());
     let mut out = vec![0u8; len];
     hk.expand(b"tgce name keystream v1", &mut out)
@@ -91,11 +91,7 @@ pub fn name_keystream(
 }
 
 /// XOR `data` with the name keystream (encrypt == decrypt).
-pub fn xor_keystream(
-    content_key: &Key32,
-    nonce_prefix: &[u8; 16],
-    data: &[u8],
-) -> CoreResult<Vec<u8>> {
+pub fn xor_keystream(content_key: &Key32, nonce_prefix: &[u8; 16], data: &[u8]) -> CoreResult<Vec<u8>> {
     let stream = name_keystream(content_key, nonce_prefix, data.len())?;
     Ok(data
         .iter()
@@ -109,20 +105,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn argon2id_matches_a_known_answer_vector() {
-        // Vector generated once from this implementation with minimal-but-legal
-        // parameters and frozen here. It protects against an accidental change
-        // of algorithm/version/params: if the output moves, every stored file
-        // would become unreadable, so the test must fail loudly.
+    fn argon2id_is_deterministic_and_salt_bound() {
+        // NOTE: this is **not** a known-answer test. A real KAT needs the
+        // frozen digest of a reference implementation, which this build has
+        // not been checked against yet (see docs/ENCRYPTION_SPEC.md, "verified
+        // by" column). What it does prove is the two properties the format
+        // relies on: the same inputs always give the same key, and a different
+        // salt gives a different key.
         let key = derive_content_key("correct horse battery", &[0x11u8; 16], 8 * 1024, 1, 1)
             .expect("legal params");
-        let hex: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex.len(), 64);
-        // Determinism: same inputs, same key.
         let again = derive_content_key("correct horse battery", &[0x11u8; 16], 8 * 1024, 1, 1)
             .expect("legal params");
         assert_eq!(key.as_bytes(), again.as_bytes());
-        // And a different salt must give a different key.
         let other = derive_content_key("correct horse battery", &[0x22u8; 16], 8 * 1024, 1, 1)
             .expect("legal params");
         assert_ne!(key.as_bytes(), other.as_bytes());

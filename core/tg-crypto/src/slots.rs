@@ -10,7 +10,7 @@
 //! "re-share after changing your passphrase" a header rewrite instead of a
 //! re-upload, and it keeps the per-record fast path free of Argon2.
 //!
-//! Wrapped slot layout (fixed 60 bytes, hex-encoded in the header so it stays
+//! Wrapped slot layout (fixed 89 bytes, hex-encoded in the header so it stays
 //! JSON-friendly):
 //!
 //! ```text
@@ -69,8 +69,8 @@ pub struct WrappedSlot {
     pub t_cost: u32,
     pub p_cost: u32,
     pub salt_b64: String,
-    /// Full 60-byte slot, hex. Kept opaque so a reader does not depend on
-    /// field order beyond this type.
+    /// Full [`WRAPPED_SLOT_LEN`]-byte slot, hex. Kept opaque so a reader does
+    /// not depend on field order beyond this type.
     pub blob_hex: String,
 }
 
@@ -147,8 +147,9 @@ pub fn wrap_content_key(content_key: &Key32, material: &KeyMaterial) -> CoreResu
 
 /// Wrap with explicit passphrase KDF parameters.
 ///
-/// Only the tests and the Argon2 parameter drill need this; the app always
-/// uses [`wrap_content_key`] so a weak slot cannot be created by accident.
+/// Only the tests need this; the app always uses [`wrap_content_key`] so a
+/// weak slot cannot be created by accident.
+#[cfg(test)]
 fn wrap_with_params(
     content_key: &Key32,
     material: &KeyMaterial,
@@ -214,10 +215,19 @@ pub fn unwrap_content_key(slot: &WrappedSlot, material: &KeyMaterial) -> CoreRes
             "slot kind disagrees with the header".into(),
         ));
     }
+    let m_cost = u32::from_le_bytes([blob[1], blob[2], blob[3], blob[4]]);
+    let t_cost = u32::from_le_bytes([blob[5], blob[6], blob[7], blob[8]]);
+    let p_cost = u32::from_le_bytes([blob[9], blob[10], blob[11], blob[12]]);
     let salt = &blob[13..29];
     let nonce_bytes = &blob[29..41];
     let sealed = &blob[41..];
-    // The salt in the blob is authoritative; the base64 copy is for humans.
+    // The blob is authoritative and the header copy must agree with it: two
+    // places to edit is one more chance for a tamperer to be caught.
+    if (m_cost, t_cost, p_cost) != (slot.m_cost_kib, slot.t_cost, slot.p_cost) {
+        return Err(CoreError::InvalidArgument(
+            "slot KDF parameters disagree with the header".into(),
+        ));
+    }
     if base64_decode(&slot.salt_b64)? != salt {
         return Err(CoreError::InvalidArgument("slot salt mismatch".into()));
     }
@@ -227,7 +237,7 @@ pub fn unwrap_content_key(slot: &WrappedSlot, material: &KeyMaterial) -> CoreRes
             crate::kdf::derive_from_vault_key(vault, salt)?
         }
         (SlotKind::Passphrase, KeyMaterial::Passphrase(pass)) => {
-            crate::kdf::derive_content_key(pass, salt, slot.m_cost_kib, slot.t_cost, slot.p_cost)?
+            crate::kdf::derive_content_key(pass, salt, m_cost, t_cost, p_cost)?
         }
         _ => {
             return Err(CoreError::InvalidArgument(
@@ -296,9 +306,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(text: &str) -> CoreResult<Vec<u8>> {
     if text.len() % 2 != 0 {
-        return Err(CoreError::InvalidArgument(
-            "hex string has odd length".into(),
-        ));
+        return Err(CoreError::InvalidArgument("hex string has odd length".into()));
     }
     let mut out = Vec::with_capacity(text.len() / 2);
     let bytes = text.as_bytes();
@@ -380,9 +388,9 @@ mod tests {
         let vault = Key32::from_bytes([3u8; 32]);
         let slot = wrap_content_key(&content(), &KeyMaterial::Vault(vault.clone())).unwrap();
         let blob = hex_decode(&slot.blob_hex).unwrap();
-        for byte in 0..blob.len() {
+        for (byte, original) in blob.iter().enumerate() {
             let mut broken = blob.clone();
-            broken[byte] ^= 0x01;
+            broken[byte] = original ^ 0x01;
             let tampered = WrappedSlot {
                 blob_hex: hex_encode(&broken),
                 ..slot.clone()

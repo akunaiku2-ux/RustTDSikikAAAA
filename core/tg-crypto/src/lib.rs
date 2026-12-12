@@ -52,16 +52,16 @@ pub mod object;
 pub mod slots;
 
 pub use container::{
-    decrypt_record, encrypt_record, header_hash, iter_record_offsets, record_count, AadMode,
-    RecordLayout,
+    decrypt_record, encrypt_record, header_hash, header_hash_hex, iter_record_offsets,
+    record_count, AadMode, RecordLayout,
 };
 pub use kdf::{
     derive_content_key, name_keystream, ARGON2_M_COST_KIB, ARGON2_P_COST, ARGON2_T_COST,
     MIN_PASSPHRASE_LEN,
 };
 pub use object::{
-    open_all, open_header, open_name, open_range, seal, split_blob, RangeRead, SealRequest,
-    SealedObject,
+    open_all, open_content_key, open_header, open_name, open_range, seal, split_blob, DecryptCursor,
+    RangeRead, SealRequest, SealedObject,
 };
 pub use slots::{
     unwrap_content_key, wrap_content_key, KeyMaterial, SlotKind, WrappedSlot, WRAPPED_SLOT_LEN,

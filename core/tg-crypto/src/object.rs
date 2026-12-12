@@ -155,19 +155,41 @@ pub struct RangeRead {
 /// Only the records that overlap the range are decrypted, which is the whole
 /// point of the format: on device this maps to a small Telegram range request
 /// instead of downloading the file.
+///
+/// Contract:
+/// * `offset > plaintext_size` is an **error** (HTTP 416 territory) — a client
+///   asking past EOF is confused about the object and should be told so, not
+///   handed an empty body.
+/// * `offset + len` past EOF is **clamped**: the tail is a legal, short read,
+///   which is what a browser does when the last range request overshoots.
 pub fn open_range(
     blob: &[u8],
     material: &KeyMaterial,
     offset: u64,
     len: u64,
 ) -> CoreResult<RangeRead> {
-    let (header_bytes, records) = split_blob(blob)?;
+    let (header_bytes, _) = split_blob(blob)?;
     let header = ObjectHeader::from_bytes(&header_bytes)?;
+    let content_key = open_content_key(&header, material)?;
+    open_range_with(&header, &header_bytes, blob, &content_key, offset, len)
+}
+
+/// [`open_range`] with the header and content key already in hand.
+///
+/// The cursor uses this so a per-window read does not reparse the header or
+/// re-derive the key.
+fn open_range_with(
+    header: &ObjectHeader,
+    header_bytes: &[u8],
+    blob: &[u8],
+    content_key: &Key32,
+    offset: u64,
+    len: u64,
+) -> CoreResult<RangeRead> {
     if offset > header.plaintext_size {
         return Err(CoreError::InvalidArgument("offset past end of file".into()));
     }
-    let available = header.plaintext_size - offset;
-    let len = len.min(available);
+    let len = len.min(header.plaintext_size - offset);
     if len == 0 {
         return Ok(RangeRead {
             plaintext: Vec::new(),
@@ -175,27 +197,26 @@ pub fn open_range(
             cipher_len: 0,
         });
     }
+    let (_, records) = split_blob(blob)?;
+    let prefix = nonce_prefix(header)?;
+    let hash = header_hash(header_bytes);
+    let layout = RecordLayout::new(header, header_bytes.len())?;
+    let range = header.sizing()?.map_plaintext_range(offset, len)?;
 
-    let content_key = open_content_key(&header, material)?;
-    let prefix = nonce_prefix(&header)?;
-    let hash = header_hash(&header_bytes);
-    let layout = RecordLayout::new(&header, header_bytes.len())?;
-    let sizing = header.sizing()?;
-    let range = sizing.map_plaintext_range(offset, len)?;
-
+    let first_record = layout.record_offset(range.first_chunk) - layout.data_offset;
     let mut out = Vec::with_capacity(len as usize);
     for chunk in 0..range.chunk_count {
         let index = range.first_chunk + chunk;
-        let record_len = layout.record_plaintext_len(&header, index)? as usize;
+        let record_plaintext = layout.record_plaintext_len(header, index)? as usize;
         let start = (layout.record_offset(index) - layout.data_offset) as usize;
-        let end = start + record_len + TAG_LEN;
+        let end = start + record_plaintext + TAG_LEN;
         if end > records.len() {
             return Err(CoreError::InvalidArgument(
                 "blob truncated before the requested record".into(),
             ));
         }
         let plaintext = crate::decrypt_record(
-            &content_key,
+            content_key,
             &prefix,
             AadMode::HeaderBound,
             &hash,
@@ -216,11 +237,117 @@ pub fn open_range(
             out.len()
         )));
     }
+
+    // Exact span of the records we touched. `CipherRange::cipher_len` is the
+    // *reserved* window (a full record per chunk); the last record of a file
+    // is shorter, and a caller should not fetch bytes that do not exist.
+    let last_index = range.first_chunk + range.chunk_count - 1;
+    let last_plaintext = layout.record_plaintext_len(header, last_index)?;
+    let last_record = layout.record_offset(last_index) - layout.data_offset;
+    let cipher_len = last_record + last_plaintext + TAG_LEN as u64 - first_record;
+
     Ok(RangeRead {
         plaintext: out,
-        cipher_offset: layout.data_offset + range.cipher_offset,
-        cipher_len: range.cipher_len,
+        cipher_offset: layout.data_offset + first_record,
+        cipher_len,
     })
+}
+
+/// A forward-only reader over a sealed object.
+///
+/// The streaming server keeps one of these per client and serves 64 KiB
+/// windows from it; `seal`/`open_range` are for whole-part and test use.
+///
+/// It caches the *parsed header* and the content key, because re-deriving the
+/// key per window would be the one expensive step. Records are not cached: a
+/// window that starts mid-record re-decrypts that record, which is correct and
+/// costs at most one extra chunk.
+pub struct DecryptCursor<'a> {
+    blob: &'a [u8],
+    header: ObjectHeader,
+    header_bytes: Vec<u8>,
+    layout: RecordLayout,
+    key: Key32,
+    prefix: [u8; crate::NONCE_PREFIX_LEN],
+    hash: [u8; 32],
+    /// Byte offset of the first record inside `blob`.
+    records_offset: u64,
+    position: u64,
+}
+
+impl<'a> DecryptCursor<'a> {
+    /// Build a cursor. Parses and validates the header; needs no secret slot
+    /// search beyond [`open_content_key`].
+    pub fn new(blob: &'a [u8], key: Key32) -> CoreResult<Self> {
+        let (header_bytes, _) = split_blob(blob)?;
+        let header = ObjectHeader::from_bytes(&header_bytes)?;
+        let prefix = nonce_prefix(&header)?;
+        let hash = header_hash(&header_bytes);
+        let layout = RecordLayout::new(&header, header_bytes.len())?;
+        let position = 0;
+        Ok(Self {
+            blob,
+            header,
+            header_bytes,
+            layout,
+            key,
+            prefix,
+            hash,
+            records_offset: layout.data_offset,
+            position,
+        })
+    }
+
+    /// Plaintext size of the object.
+    pub fn len(&self) -> u64 {
+        self.header.plaintext_size
+    }
+
+    /// True for a zero-byte object.
+    pub fn is_empty(&self) -> bool {
+        self.header.plaintext_size == 0
+    }
+
+    /// Current plaintext position.
+    pub fn position(&self) -> u64 {
+        self.position
+    }
+
+    /// Move the cursor. Seeking past EOF is allowed and makes the next read
+    /// return `None`, which is what a caller looping on EOF expects.
+    pub fn seek(&mut self, offset: u64) {
+        self.position = offset;
+    }
+
+    /// Decrypt at most `max_bytes` from the current position and advance.
+    ///
+    /// `None` means EOF. Whole records are decrypted and sliced, so no secret
+    /// is ever released without its tag being checked.
+    pub fn next_window(&mut self, max_bytes: usize) -> CoreResult<Option<Vec<u8>>> {
+        if self.position >= self.header.plaintext_size || max_bytes == 0 {
+            return Ok(None);
+        }
+        let remaining = self.header.plaintext_size - self.position;
+        let want = remaining.min(max_bytes as u64);
+        let read = open_range_with(&self.header, &self.header_bytes, self.blob, &self.key, self.position, want)?;
+        self.position += read.plaintext.len() as u64;
+        Ok(Some(read.plaintext))
+    }
+
+    /// Header this cursor parsed (public metadata only).
+    pub fn header(&self) -> &ObjectHeader {
+        &self.header
+    }
+
+    /// Record offsets, for a caller that wants to plan a fetch burst.
+    pub fn record_offsets(&self) -> CoreResult<Vec<u64>> {
+        crate::iter_record_offsets(&self.layout, &self.header).map(|offsets| {
+            offsets
+                .into_iter()
+                .map(|offset| offset - self.records_offset)
+                .collect()
+        })
+    }
 }
 
 /// Try every slot with every supplied secret and return the content key.
@@ -299,7 +426,6 @@ fn validate_chunk_size(chunk_size: u32) -> CoreResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::KeyMaterial;
     use proptest::prelude::*;
 
     fn vault() -> KeyMaterial {
@@ -463,10 +589,14 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_reads_are_clamped_not_panicked() {
+    fn a_read_past_eof_errors_and_an_overshooting_read_is_clamped() {
         let sealed = seal_with(b"0123456789", 64 * 1024);
-        let past = open_range(&sealed.blob, &vault(), 20, 5).unwrap();
-        assert!(past.plaintext.is_empty());
+        let past = open_range(&sealed.blob, &vault(), 20, 5);
+        assert!(past.is_err(), "offset past EOF must not look like success");
+
+        let at_eof = open_range(&sealed.blob, &vault(), 10, 5).unwrap();
+        assert!(at_eof.plaintext.is_empty(), "a zero-byte read at EOF is legal");
+
         let over = open_range(&sealed.blob, &vault(), 8, 100).unwrap();
         assert_eq!(over.plaintext, b"89");
         let zero = open_range(&sealed.blob, &vault(), 4, 0).unwrap();
@@ -484,6 +614,9 @@ mod tests {
             offset in 0u64..200_000,
             len in 0u64..200_000,
         ) {
+            // An offset past EOF is a *typed error* (tested separately), so it
+            // is out of scope for this equality property.
+            prop_assume!(offset <= data.len() as u64);
             let sealed = seal_with(&data, 64 * 1024);
             let read = open_range(&sealed.blob, &vault(), offset, len).unwrap();
             let begin = (offset as usize).min(data.len());
@@ -493,12 +626,72 @@ mod tests {
             if !read.plaintext.is_empty() {
                 // The fetched ciphertext window must contain every record the
                 // plaintext came from: first record starts at or before it.
-                let first = offset / 64 / 1024 * (64 * 1024 + TAG_LEN as u64);
-                let header_len =
-                    u32::from_le_bytes([sealed.blob[0], sealed.blob[1], sealed.blob[2], sealed.blob[3]])
-                        as u64;
+                let chunk = 64 * 1024u64;
+                let first = offset / chunk * (chunk + TAG_LEN as u64);
+                let header_len = u32::from_le_bytes([
+                    sealed.blob[0],
+                    sealed.blob[1],
+                    sealed.blob[2],
+                    sealed.blob[3],
+                ]) as u64;
                 prop_assert_eq!(read.cipher_offset, 4 + header_len + first);
+                // The reported window must exist inside the blob.
+                prop_assert!(read.cipher_offset + read.cipher_len <= sealed.blob.len() as u64);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    fn vault() -> KeyMaterial {
+        KeyMaterial::Vault(Key32::from_bytes([0x33u8; 32]))
+    }
+
+    fn sealed(len: usize) -> SealedObject {
+        let data: Vec<u8> = (0..len).map(|i| (i % 256) as u8).collect();
+        seal(SealRequest {
+            plaintext: &data,
+            name: "d.bin",
+            mime: None,
+            chunk_size: Some(64 * 1024),
+            key_material: vec![vault()],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_64k_read_cursor_reassembles_the_file() {
+        // This is what the streaming server does: it owns a small buffer and
+        // asks for the next window; it must never need the whole blob.
+        let object = sealed(300 * 1024 + 123);
+        let header = open_header(&object.blob).unwrap();
+        let key = open_content_key(&header, &vault()).unwrap();
+        let mut cursor = DecryptCursor::new(&object.blob, key).unwrap();
+        let mut out = Vec::new();
+        while let Some(bytes) = cursor.next_window(64 * 1024).unwrap() {
+            assert!(bytes.len() <= 64 * 1024);
+            out.extend_from_slice(&bytes);
+        }
+        assert_eq!(out.len() as u64, header.plaintext_size);
+        assert_eq!(sha256_hex(&out), header.plaintext_sha256);
+    }
+
+    #[test]
+    fn seeking_moves_the_cursor_and_the_next_window_follows() {
+        let object = sealed(200 * 1024);
+        let header = open_header(&object.blob).unwrap();
+        let key = open_content_key(&header, &vault()).unwrap();
+        let mut cursor = DecryptCursor::new(&object.blob, key).unwrap();
+        cursor.seek(150_000);
+        let window = cursor.next_window(10_000).unwrap().unwrap();
+        assert_eq!(window.len(), 10_000);
+        assert_eq!(window[0], (150_000 % 256) as u8);
+        cursor.seek(199_000);
+        let tail = cursor.next_window(usize::MAX).unwrap().unwrap();
+        assert_eq!(tail.len(), 1024);
+        assert!(cursor.next_window(1024).unwrap().is_none());
     }
 }
