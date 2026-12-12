@@ -11,7 +11,6 @@
 //!   only correct choice for a loopback server in an app: the kernel picks a
 //!   free port and nothing else can race us for it.
 
-use std::io::{Read as IoRead, Seek, SeekFrom};
 use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
