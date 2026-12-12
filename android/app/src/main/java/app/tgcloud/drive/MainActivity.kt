@@ -135,6 +135,16 @@ fun HomeScreen(
             text = coreStatusLine(status, probed),
             style = MaterialTheme.typography.labelLarge
         )
+        // The raw load failure, in full. On a device with a broken native
+        // dependency this single line is the whole diagnosis, and asking a user
+        // to find it with adb is unreasonable.
+        CoreBridge.loadError?.let { why ->
+            Text(
+                text = why,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
 
         // If the app crashed before, this is where the user can read it — no
         // adb, no logcat, and the text can be copied into a report.
@@ -182,7 +192,7 @@ fun HomeScreen(
                 vaultBusy = true
                 vaultText = ""
                 scope.launch {
-                    vaultText = runVaultProbe()
+                    vaultText = guardedStep("runVaultProbe") { runVaultProbe() }
                     vaultBusy = false
                 }
             },
@@ -204,7 +214,7 @@ fun HomeScreen(
                 cryptoBusy = true
                 cryptoText = ""
                 scope.launch {
-                    cryptoText = runCryptoSelfTest()
+                    cryptoText = guardedStep("runCryptoSelfTest") { runCryptoSelfTest() }
                     cryptoBusy = false
                 }
             },
@@ -225,7 +235,7 @@ fun HomeScreen(
                 recoveryBusy = true
                 recoveryText = ""
                 scope.launch {
-                    recoveryText = runRecoveryDrill()
+                    recoveryText = guardedStep("runRecoveryDrill") { runRecoveryDrill() }
                     recoveryBusy = false
                 }
             },
@@ -247,7 +257,7 @@ fun HomeScreen(
                 streamBusy = true
                 streamText = ""
                 scope.launch {
-                    streamText = runStreamSelfTest()
+                    streamText = guardedStep("runStreamSelfTest") { runStreamSelfTest() }
                     streamBusy = false
                 }
             },
@@ -264,6 +274,20 @@ fun HomeScreen(
             Text("Back to sign-in")
         }
     }
+}
+
+/**
+ * Run a self-test and turn **any** failure into a line of text.
+ *
+ * A diagnostics screen exists to *report* breakage; if a self-test can kill the
+ * process it fails at its only job. The device crash on this screen was an
+ * `UnsatisfiedLinkError` (an `Error`, not an `Exception`) escaping an
+ * unguarded call (D-039), so this catches `Throwable` deliberately.
+ */
+internal suspend fun guardedStep(what: String, block: suspend () -> String): String = try {
+    block()
+} catch (t: Throwable) {
+    "$what failed: ${t.javaClass.name}: ${t.message ?: "(no message)"}"
 }
 
 /**
@@ -309,8 +333,8 @@ internal suspend fun runStreamSelfTest(): String = withContext(Dispatchers.IO) {
         } finally {
             handle.shutdown()
         }
-    } catch (e: Exception) {
-        "Streaming self-test FAILED (${e.message})"
+    } catch (t: Throwable) {
+        "Streaming self-test FAILED (${t.javaClass.simpleName}: ${t.message})"
     } finally {
         runCatching { java.io.File(sealedPath).delete() }
     }
@@ -331,7 +355,7 @@ internal fun httpRange(url: String, offset: Long, len: Int): ByteArray? = try {
         connection.disconnect()
         bytes
     }
-} catch (e: Exception) {
+} catch (t: Throwable) {
     null
 }
 
@@ -384,8 +408,8 @@ internal suspend fun runRecoveryDrill(): String = withContext(Dispatchers.IO) {
         "Recovery: ${summary.objectCount} object(s) in bundle, " +
             "${recovered.plaintextBytes} B recovered — " +
             if (same) "matches original" else "MISMATCH"
-    } catch (e: Exception) {
-        "Recovery drill FAILED (${e.message})"
+    } catch (t: Throwable) {
+        "Recovery drill FAILED (${t.javaClass.simpleName}: ${t.message})"
     } finally {
         runCatching { java.io.File(sealedPath).delete() }
         runCatching { java.io.File(recoveredPath).delete() }
@@ -412,8 +436,8 @@ internal suspend fun runVaultProbe(): String = withContext(Dispatchers.IO) {
     )
     val ok = try {
         app.tgcloud.drive.bridge.ffi.`sealRoundTrip`(path, keys, "vault-probe")
-    } catch (e: Exception) {
-        return@withContext "sealed session round-trip: FAILED (${e.message})"
+    } catch (t: Throwable) {
+        return@withContext "sealed session round-trip: FAILED (${t.javaClass.simpleName}: ${t.message})"
     }
     if (ok) "sealed session round-trip: OK (Keystore key)" else "sealed session round-trip: FAILED"
 }
@@ -450,8 +474,8 @@ internal suspend fun runCryptoSelfTest(): String = withContext(Dispatchers.IO) {
         "TGCE: ${info.records} record(s), ${info.totalBytes} B sealed, " +
             "${read.cipherLen} B read for a 512 B range — " +
             if (same) "range matches plaintext" else "RANGE MISMATCH"
-    } catch (e: Exception) {
-        "TGCE self-test: FAILED (${e.message})"
+    } catch (t: Throwable) {
+        "TGCE self-test: FAILED (${t.javaClass.simpleName}: ${t.message})"
     } finally {
         runCatching { java.io.File(sealedPath).delete() }
         runCatching { java.io.File(outPath).delete() }

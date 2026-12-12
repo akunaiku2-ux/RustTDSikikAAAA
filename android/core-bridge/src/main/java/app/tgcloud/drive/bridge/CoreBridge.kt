@@ -94,9 +94,10 @@ object CoreBridge {
             loadError = null
         } catch (t: Throwable) {
             nativeLoaded = false
-            // Message only: load failures never carry credentials, and the UI
-            // needs something to show on devices with an unsupported ABI.
-            loadError = t.message ?: t::class.java.simpleName
+            // Type *and* message: `UnsatisfiedLinkError` with a null message is
+            // exactly what a missing `libjnidispatch.so` looks like, and the
+            // class name is the only clue left (D-039).
+            loadError = "${t.javaClass.simpleName}: ${t.message ?: "(no message)"}"
         }
     }
 
@@ -109,7 +110,12 @@ object CoreBridge {
      */
     suspend fun ping(): UInt? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.`ping`()
+        return try {
+            app.tgcloud.drive.bridge.ffi.`ping`()
+        } catch (t: Throwable) {
+            recordFailure("ping", t)
+            null
+        }
     }
 
     /**
@@ -124,21 +130,37 @@ object CoreBridge {
         val path = databasePath ?: return app.tgcloud.drive.bridge.ffi.`coreStatus`()
         return try {
             app.tgcloud.drive.bridge.ffi.`coreStatusAt`(path)
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             // `BridgeException` is a sealed *value* class in the generated
             // bindings, so it cannot be caught by its own name; the declared
             // throws already excluded everything else.
-            loadError = e.message
+            //
+            // `Throwable`, not `Exception`: a missing `libjnidispatch.so`
+            // arrives as `UnsatisfiedLinkError`, which is an `Error`. Catching
+            // only `Exception` let it escape to the main thread and force-close
+            // the app on the diagnostics screen (D-039).
+            recordFailure("coreStatus", t)
             // Fall back to the status without a count; the string stays honest
-            // because the UI appends the stored message.
-            app.tgcloud.drive.bridge.ffi.`coreStatus`()
+            // because the UI appends the stored message. The fallback is itself
+            // guarded: if JNA is broken every call fails, not just the first.
+            try {
+                app.tgcloud.drive.bridge.ffi.`coreStatus`()
+            } catch (t2: Throwable) {
+                recordFailure("coreStatus (fallback)", t2)
+                null
+            }
         }
     }
 
     /** Byte-range → download-iterator settings, computed in Rust. */
     suspend fun rangePlan(offset: ULong, length: ULong, fileSize: ULong): RangePlanDto? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.`rangePlan`(offset, length, fileSize)
+        return try {
+            app.tgcloud.drive.bridge.ffi.`rangePlan`(offset, length, fileSize)
+        } catch (t: Throwable) {
+            recordFailure("rangePlan", t)
+            null
+        }
     }
 
     /**
@@ -155,7 +177,7 @@ object CoreBridge {
         } catch (t: Throwable) {
             // A JNA/UniFFI failure here must not take the process down; record
             // it where the diagnostics screen can show it.
-            loadError = "checkPhone: ${t.javaClass.simpleName}: ${t.message}"
+            recordFailure("checkPhone", t)
             null
         }
     }
@@ -186,8 +208,8 @@ object CoreBridge {
             val path = databasePath ?: return@withContext null
             try {
                 app.tgcloud.drive.bridge.ffi.`openSessionAt`(path, keys, accountKey)
-            } catch (e: Exception) {
-                loadError = e.message
+            } catch (t: Throwable) {
+                recordFailure("bridge", t)
                 null
             }
         }
@@ -211,8 +233,8 @@ object CoreBridge {
             app.tgcloud.drive.bridge.ffi.`exportRecoveryForFile`(
                 sealedPath, keys, bundlePassphrase, nowMs,
             )
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -224,8 +246,8 @@ object CoreBridge {
         if (!ensureLoaded()) return@withContext null
         try {
             app.tgcloud.drive.bridge.ffi.`inspectRecoveryBundle`(bundleJson)
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -242,8 +264,8 @@ object CoreBridge {
             app.tgcloud.drive.bridge.ffi.`recoverFileWithBundle`(
                 bundleJson, sealedPath, bundlePassphrase, outPath,
             )
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -263,8 +285,8 @@ object CoreBridge {
         if (!ensureLoaded()) return@withContext null
         try {
             app.tgcloud.drive.bridge.ffi.`openStream`(sealedPath, displayName, keys)
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -289,8 +311,8 @@ object CoreBridge {
         if (!ensureLoaded()) return@withContext null
         try {
             app.tgcloud.drive.bridge.ffi.`encryptBytes`(plaintext, outPath, keys, options)
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -302,8 +324,8 @@ object CoreBridge {
         if (!ensureLoaded()) return@withContext null
         try {
             app.tgcloud.drive.bridge.ffi.`inspectSealed`(sealedPath)
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -321,8 +343,8 @@ object CoreBridge {
             app.tgcloud.drive.bridge.ffi.`decryptRangeToFile`(
                 sealedPath, offset, length, keys, outPath,
             )
-        } catch (e: Exception) {
-            loadError = e.message
+        } catch (t: Throwable) {
+            recordFailure("bridge call", t)
             null
         }
     }
@@ -333,7 +355,7 @@ object CoreBridge {
         return try {
             app.tgcloud.drive.bridge.ffi.`checkLoginCode`(raw)
         } catch (t: Throwable) {
-            loadError = "checkLoginCode: ${t.javaClass.simpleName}: ${t.message}"
+            recordFailure("checkLoginCode", t)
             null
         }
     }
@@ -341,12 +363,28 @@ object CoreBridge {
     /** Map a Telegram error onto the retry-policy vocabulary used in Rust. */
     suspend fun classifyTelegramError(code: Int, name: String, value: UInt?): ClassificationDto? {
         if (!ensureLoaded()) return null
-        return app.tgcloud.drive.bridge.ffi.`classifyTelegramError`(code, name, value)
+        return try {
+            app.tgcloud.drive.bridge.ffi.`classifyTelegramError`(code, name, value)
+        } catch (t: Throwable) {
+            recordFailure("classifyTelegramError", t)
+            null
+        }
     }
 
     private fun ensureLoaded(): Boolean {
         loadNative()
         return nativeLoaded
+    }
+
+    /**
+     * Record a bridge failure without throwing.
+     *
+     * The class name matters: a `java.lang.UnsatisfiedLinkError` from JNA means
+     * a native dependency is missing from the APK, not that the user did
+     * something wrong, and that distinction is the whole diagnosis.
+     */
+    private fun recordFailure(what: String, t: Throwable) {
+        loadError = "$what: ${t.javaClass.name}: ${t.message ?: "(no message)"}"
     }
 
     /**

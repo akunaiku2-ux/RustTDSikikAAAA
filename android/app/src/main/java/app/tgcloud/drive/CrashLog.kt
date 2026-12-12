@@ -73,6 +73,13 @@ object CrashLog {
     fun readOrNull(context: Context): String? =
         fileOrNull(context)?.let { runCatching { it.readText() }.getOrNull() }
 
+    /**
+     * One-line summary for the diagnostics screen, so the *reason* the native
+     * library refused to load is visible even when no crash file exists.
+     */
+    fun summary(context: Context): String =
+        fileOrNull(context)?.let { "crash log: ${it.length()} B" } ?: "crash log: none"
+
     /** Clear it after the user has seen or shared it. */
     fun clear(context: Context) {
         runCatching { File(context.filesDir, FILE_NAME).delete() }

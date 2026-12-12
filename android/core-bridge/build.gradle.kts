@@ -22,6 +22,11 @@ dependencies {
     // bridge exposes an object type (TaggedSession/`SessionHandle`). Android
     // lint would otherwise fail on `androidx.annotation.RequiresApi`.
     implementation("androidx.annotation:annotation:1.9.1")
-    implementation("net.java.dev.jna:jna:5.19.1")
+    // JNA must come from the **AAR**, not the default JAR. The JAR ships
+    // desktop dispatch libraries only (darwin/win32/aix); the AAR ships
+    // `lib/arm64-v8a/libjnidispatch.so` plus the Android-specific Java code.
+    // Resolving the JAR is what made the first real-device build fail to load
+    // `libtg_ffi.so` on the phone (D-039).
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }

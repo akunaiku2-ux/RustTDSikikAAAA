@@ -447,6 +447,22 @@ jobs:
           echo "ABI dirs in APK:"; echo "$bytes"
           if echo "$bytes" | grep -qvE '^$|^lib/arm64-v8a$'; then echo "::error::APK contains non-arm64 ABI"; exit 1; fi
           if ! echo "$bytes" | grep -q '^lib/arm64-v8a$'; then echo "::error::APK missing lib/arm64-v8a"; exit 1; fi
+          # Every native library the app needs at runtime must be *in the APK*.
+          # A debug build that cannot load its core looks identical to a working
+          # one in every other check here (D-039: the JNA JAR, not the AAR, was
+          # resolved, so the APK shipped darwin/win32 dispatch libs and no
+          # libjnidispatch.so for Android — the phone could not load tg_ffi).
+          echo "Native libraries in APK:"; unzip -l "$apk" | awk '/lib\/.*\.so$/ {print $4}'
+          for lib in libtg_ffi.so libjnidispatch.so; do
+            if ! unzip -l "$apk" | grep -q "lib/arm64-v8a/$lib"; then
+              echo "::error::APK is missing lib/arm64-v8a/$lib — the app cannot load its Rust core on a device"
+              exit 1
+            fi
+          done
+          if unzip -l "$apk" | grep -qE 'com/sun/jna/(darwin|win32|aix)'; then
+            echo "::error::APK bundles desktop JNA dispatch libraries — JNA must be resolved as @aar"
+            exit 1
+          fi
           BT=$(ls "${ANDROID_HOME}/build-tools" | sort -V | tail -1)
           "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 -v 4 "$apk"
           "${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --verbose "$apk"
@@ -460,6 +476,7 @@ jobs:
             echo "| zipalign -P 16 | pass |"
             echo "| apksigner verify | pass |"
             echo "| Size | ${size} bytes (budget ${budget}) |"
+            echo "| Native libs | libtg_ffi.so + libjnidispatch.so present |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload job logs
