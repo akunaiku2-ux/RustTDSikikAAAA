@@ -60,8 +60,8 @@ pub use kdf::{
     MIN_PASSPHRASE_LEN,
 };
 pub use object::{
-    open_all, open_content_key, open_header, open_name, open_range, seal, split_blob, DecryptCursor,
-    RangeRead, SealRequest, SealedObject,
+    open_all, open_content_key, open_header, open_name, open_range, seal, split_blob,
+    DecryptCursor, RangeRead, SealRequest, SealedObject,
 };
 pub use slots::{
     unwrap_content_key, wrap_content_key, KeyMaterial, SlotKind, WrappedSlot, WRAPPED_SLOT_LEN,

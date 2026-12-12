@@ -329,7 +329,14 @@ impl<'a> DecryptCursor<'a> {
         }
         let remaining = self.header.plaintext_size - self.position;
         let want = remaining.min(max_bytes as u64);
-        let read = open_range_with(&self.header, &self.header_bytes, self.blob, &self.key, self.position, want)?;
+        let read = open_range_with(
+            &self.header,
+            &self.header_bytes,
+            self.blob,
+            &self.key,
+            self.position,
+            want,
+        )?;
         self.position += read.plaintext.len() as u64;
         Ok(Some(read.plaintext))
     }
@@ -595,7 +602,10 @@ mod tests {
         assert!(past.is_err(), "offset past EOF must not look like success");
 
         let at_eof = open_range(&sealed.blob, &vault(), 10, 5).unwrap();
-        assert!(at_eof.plaintext.is_empty(), "a zero-byte read at EOF is legal");
+        assert!(
+            at_eof.plaintext.is_empty(),
+            "a zero-byte read at EOF is legal"
+        );
 
         let over = open_range(&sealed.blob, &vault(), 8, 100).unwrap();
         assert_eq!(over.plaintext, b"89");

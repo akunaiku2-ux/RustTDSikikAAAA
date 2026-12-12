@@ -48,11 +48,7 @@ pub fn derive_content_key(
     }
     let params = argon2::Params::new(m_cost_kib, t_cost, p_cost, Some(32))
         .map_err(|e| CoreError::InvalidArgument(format!("argon2 params: {e}")))?;
-    let argon = argon2::Argon2::new(
-        argon2::Algorithm::Argon2id,
-        argon2::Version::V0x13,
-        params,
-    );
+    let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut out = [0u8; 32];
     argon
         .hash_password_into(passphrase.as_bytes(), salt, &mut out)
@@ -82,7 +78,11 @@ pub fn derive_from_vault_key(vault_key: &Key32, salt: &[u8]) -> CoreResult<Key32
 /// ciphertext, so the *length* of a filename is not recoverable from the
 /// header. (A fixed-size padding scheme would be stronger still; it is not
 /// worth the complexity for a name, and the spec records the trade-off.)
-pub fn name_keystream(content_key: &Key32, nonce_prefix: &[u8; 16], len: usize) -> CoreResult<Vec<u8>> {
+pub fn name_keystream(
+    content_key: &Key32,
+    nonce_prefix: &[u8; 16],
+    len: usize,
+) -> CoreResult<Vec<u8>> {
     let hk = Hkdf::<Sha256>::new(Some(nonce_prefix), content_key.as_bytes());
     let mut out = vec![0u8; len];
     hk.expand(b"tgce name keystream v1", &mut out)
@@ -91,7 +91,11 @@ pub fn name_keystream(content_key: &Key32, nonce_prefix: &[u8; 16], len: usize) 
 }
 
 /// XOR `data` with the name keystream (encrypt == decrypt).
-pub fn xor_keystream(content_key: &Key32, nonce_prefix: &[u8; 16], data: &[u8]) -> CoreResult<Vec<u8>> {
+pub fn xor_keystream(
+    content_key: &Key32,
+    nonce_prefix: &[u8; 16],
+    data: &[u8],
+) -> CoreResult<Vec<u8>> {
     let stream = name_keystream(content_key, nonce_prefix, data.len())?;
     Ok(data
         .iter()

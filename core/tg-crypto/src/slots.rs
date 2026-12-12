@@ -306,7 +306,9 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(text: &str) -> CoreResult<Vec<u8>> {
     if text.len() % 2 != 0 {
-        return Err(CoreError::InvalidArgument("hex string has odd length".into()));
+        return Err(CoreError::InvalidArgument(
+            "hex string has odd length".into(),
+        ));
     }
     let mut out = Vec::with_capacity(text.len() / 2);
     let bytes = text.as_bytes();
