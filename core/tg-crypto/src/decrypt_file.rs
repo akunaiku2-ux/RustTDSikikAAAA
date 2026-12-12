@@ -68,8 +68,8 @@ pub struct SealedFileInfo {
     pub sealed_bytes: u64,
     /// Records (chunks) in the object.
     pub records: u64,
-    /// Chunk size the file was sealed with.
-    pub chunk_size: u64,
+    /// Chunk size the file was sealed with (the header stores a `u32`).
+    pub chunk_size: u32,
     /// Header bytes as stored; hashed, never trusted from a re-serialisation.
     pub header_len: u64,
 }

@@ -236,7 +236,7 @@ pub struct SealedFileFacts {
     pub plaintext_bytes: u64,
     pub sealed_bytes: u64,
     pub records: u64,
-    pub chunk_size: u64,
+    pub chunk_size: u32,
     pub header_len: u64,
 }
 
