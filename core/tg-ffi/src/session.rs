@@ -310,7 +310,11 @@ impl SessionHandle {
     }
 
     /// Stop the network, flush, and release the runtime. Idempotent.
-    pub fn close(&self) -> Result<(), BridgeError> {
+    ///
+    /// Named `shutdown`, not `close`: UniFFI generates its own `close()` on
+    /// every object for the destructor, and a second `close()` is a Kotlin
+    /// "conflicting overloads" compile error.
+    pub fn shutdown(&self) -> Result<(), BridgeError> {
         let taken = {
             let mut guard = self.lock()?;
             guard.take()
@@ -325,7 +329,7 @@ impl SessionHandle {
         Ok(())
     }
 
-    /// True once `close` has run.
+    /// True once `shutdown` has run.
     pub fn is_closed(&self) -> Result<bool, BridgeError> {
         Ok(self.lock()?.is_none())
     }
@@ -455,7 +459,7 @@ mod tests {
             inner: Mutex::new(None),
         };
         assert!(handle.is_closed().unwrap());
-        handle.close().expect("closing twice is fine");
+        handle.shutdown().expect("closing twice is fine");
         match handle.submit_login_code("12345".into()) {
             Err(BridgeError::InvalidArgument { reason }) => {
                 assert!(reason.contains("closed"), "{reason}")
@@ -554,7 +558,7 @@ mod tests {
             Ok(handle) => {
                 // The guard must fire before any I/O; reaching this branch means
                 // a session was opened with a blank account id.
-                let _ = handle.close();
+                let _ = handle.shutdown();
                 panic!("blank account id was accepted");
             }
         }
