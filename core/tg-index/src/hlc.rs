@@ -173,10 +173,7 @@ impl<P: PhysicalClock> HlcClock<P> {
                 }
                 self.last = (bumped, 0);
             } else {
-                self.last = (
-                    last_ms,
-                    next.ok_or(HlcError::CounterExhausted)?,
-                );
+                self.last = (last_ms, next.ok_or(HlcError::CounterExhausted)?);
             }
         }
         Ok(self.last())
