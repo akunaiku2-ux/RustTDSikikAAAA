@@ -101,6 +101,21 @@ adb shell dumpsys batterystats --reset
 adb shell dumpsys batterystats app.tgcloud.drive | head -80
 ```
 
+## 4b. If the app force-closes
+
+The app now catches its own crashes. Open **Diagnostics & self-tests** (button on
+the sign-in screen) — a captured crash shows at the top with a **Copy crash
+report** button. Send that text; it contains the stack trace, device model, API
+level and whether the native library loaded, and **no** phone number, code or
+password.
+
+Without that screen, or for a crash during startup:
+
+```bash
+adb logcat -b crash -d | tail -60
+adb logcat -d | grep -E "tg_ffi|tgcloud|trollsoft|UnsatisfiedLink|JNA|FATAL" | tail -40
+```
+
 ## 5. Functional journeys (record pass/fail + observations)
 
 | # | Journey | Expected |

@@ -279,6 +279,23 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F7.1 — First real-device run: one crash found and fixed
+
+**`[HASIL-PERANGKAT]`** 2026-12-11: CI debug APK installed on the user's phone.
+It opened, accepted typed input, and **force-closed on the first "Continue"**.
+No logcat was available, so nothing beyond "it crashed" was known.
+
+Cause and fix are recorded in **D-038**: the first tap loaded the native library
+on the UI thread inside a Compose click handler. Fixed by loading in
+`Application.onCreate`, making the login step `suspend` on `Dispatchers.IO`,
+catching `Throwable` at the bridge functions, adding a crash-to-file handler
+with an on-screen viewer, and adding a **Diagnostics & self-tests** button so
+the working screens are reachable without a completed login.
+
+Run **`49001476171`** · **6/6 success** · APK **24,144,795 B**.
+Verification of the fix is `[BELUM-DIVERIFIKASI]` until the same device test is
+repeated.
+
 ### F7 — Streaming + big-file transfer · **IN PROGRESS**
 
 Run **`48946596896` · 6/6 success** · commit `792f29e`.

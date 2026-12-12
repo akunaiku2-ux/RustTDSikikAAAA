@@ -756,3 +756,39 @@ extra spaces and asserts the records now fail.
 
 **Cost:** the header bytes are held in memory (≤ 64 KiB) for as long as the
 server is open. Acceptable, and it is the same bytes that would be read anyway.
+
+## D-038 · First real-device crash: native load happened inside a click handler
+**Date:** 2026-12-11 · **Status:** active · **Phase:** F7 · **Label:** `[HASIL-PERANGKAT]`
+
+**What happened.** The user installed the CI debug APK on a real phone, opened
+it, typed a phone number and pressed **Continue**. The app force-closed
+immediately. No logcat, no message — nothing.
+
+**What was wrong.** `LoginScreen` called `CoreBridge.checkPhone(...)` directly
+from the Compose click lambda. `CoreBridge.checkPhone` calls
+`ensureLoaded()`, which calls `System.loadLibrary("tg_ffi")`. So the **first
+frame after a tap** paid for loading a ~19 MB JNA-backed native library, on the
+UI thread, inside a click handler. Every previous test ran on the JVM where
+`nativeLoaded == false` and the call returns `null` immediately — the slow path
+was never exercised by a single automated test.
+
+**Fix, in the order that matters:**
+1. `TgCloudApplication` loads the library in `onCreate`, before the first frame,
+   so no *screen* ever pays for it.
+2. `advanceLogin` is now `suspend` and hops to `Dispatchers.IO` for every bridge
+   call; the button disables itself while it runs.
+3. `CoreBridge.checkPhone` / `checkLoginCode` catch `Throwable` and record
+   `loadError` instead of letting a native failure kill the process.
+4. `CrashLog` writes the last uncaught exception to a file and the Home screen
+   shows it with a "Copy" button — so the *next* crash needs no `adb`.
+5. The login screen now has a **"Diagnostics & self-tests"** button. Hiding the
+   only working screens behind a login step that cannot complete made a
+   half-built app look like a broken one.
+
+**What this says about the test strategy.** 299 Rust tests and 19 JVM tests all
+passed while the app could not survive its first tap. The gap was not logic, it
+was `Dispatchers` — exactly the class of bug a JVM test cannot see and a device
+can. `[BELUM-DIVERIFIKASI]` was the honest label, and it was right.
+
+**Still unproven:** whether *this* build fixes it. That needs the same device
+test again; nothing in CI can confirm it.
