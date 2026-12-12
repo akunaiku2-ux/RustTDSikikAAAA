@@ -89,8 +89,7 @@ mod tests {
     #[tokio::test]
     async fn default_config_round_trips_through_the_typed_api() {
         let json = default_config_json().await;
-        let dto = parse_config_json(json)
-            .expect("default config is valid");
+        let dto = parse_config_json(json).expect("default config is valid");
         assert_eq!(dto.part_size_bytes, 1_900_000_000);
         assert_eq!(dto.chunk_size_bytes, 512 * 1024);
     }
