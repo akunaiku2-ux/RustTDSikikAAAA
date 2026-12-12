@@ -226,20 +226,20 @@ mod tests {
         assert_eq!(c.kind, "auth");
     }
 
-    #[tokio::test]
-    async fn config_dto_narrows_usize_fields_without_panicking() {
+    #[test]
+    fn config_dto_narrows_usize_fields_without_panicking() {
         let cfg = AppConfig::default();
         let dto = AppConfigDto::from(cfg.clone());
         assert_eq!(dto.chunk_size_bytes, cfg.chunk_size_bytes as u64);
         assert_eq!(dto.tokio_worker_threads, cfg.tokio_worker_threads as u32);
     }
 
-    #[tokio::test]
-    async fn out_of_range_config_is_rejected_with_a_field_reason() {
+    #[test]
+    fn out_of_range_config_is_rejected_with_a_field_reason() {
         let mut cfg = AppConfig::default();
         cfg.part_size_bytes = 0;
         let json = serde_json::to_string(&cfg).unwrap();
-        match parse_config_json(json).await {
+        match parse_config_json(json) {
             Err(BridgeError::InvalidConfiguration { message }) => {
                 assert!(message.contains("part_size_bytes"), "{message}")
             }
