@@ -327,10 +327,9 @@ jobs:
           ../scripts/gen-kotlin-bindings.sh 2>&1 | tee "${CI_LOG_DIR}/bindgen.log"
           # Guard the contract: the generated package and cdylib name must match
           # what CoreBridge.kt expects, or the app would crash at first call.
-          grep -q '^package app.tgcloud.drive.bridge.ffi' \
-            ../android/core-bridge/src/main/java/app/tgcloud/drive/bridge/ffi/Bindings.kt
-          grep -q '"tg_ffi"' \
-            ../android/core-bridge/src/main/java/app/tgcloud/drive/bridge/ffi/Bindings.kt
+          gen=../android/core-bridge/src/main/java/app/tgcloud/drive/bridge/ffi/tg_ffi.kt
+          grep -q '^package app.tgcloud.drive.bridge.ffi$' "$gen"
+          grep -q '"tg_ffi"' "$gen"
 
       - name: Assemble debug APK + lint + unit tests
         working-directory: android
