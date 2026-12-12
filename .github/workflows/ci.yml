@@ -152,8 +152,8 @@ jobs:
         if: always()
         run: |
           set -o pipefail
-          python3 "$GITHUB_WORKSPACE/ci/test_summary.py" "$GITHUB_WORKSPACE/core/ci-logs/test.log" \
-            | tee "$GITHUB_WORKSPACE/core/ci-logs/test-summary.log"
+          python3 "$GITHUB_WORKSPACE/ci/test_summary.py" "${CI_LOG_DIR}/test.log" \
+            | tee "${CI_LOG_DIR}/test-summary.log"
 
       - name: Upload job logs
         if: always()
