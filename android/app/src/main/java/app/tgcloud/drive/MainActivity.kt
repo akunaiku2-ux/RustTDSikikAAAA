@@ -76,6 +76,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
     var vaultBusy by remember { mutableStateOf(false) }
     var cryptoText by remember { mutableStateOf("") }
     var cryptoBusy by remember { mutableStateOf(false) }
+    var recoveryText by remember { mutableStateOf("") }
+    var recoveryBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
@@ -144,6 +146,84 @@ fun HomeScreen(modifier: Modifier = Modifier) {
         if (cryptoText.isNotEmpty()) {
             Text(text = cryptoText, style = MaterialTheme.typography.bodySmall)
         }
+
+        // Recovery drill, on device: seal, export a bundle, throw the original
+        // key away, recover with the bundle passphrase only.
+        Button(
+            enabled = !recoveryBusy,
+            onClick = {
+                recoveryBusy = true
+                recoveryText = ""
+                scope.launch {
+                    recoveryText = runRecoveryDrill()
+                    recoveryBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (recoveryBusy) "Running drill…" else "Test recovery bundle")
+        }
+
+        if (recoveryText.isNotEmpty()) {
+            Text(text = recoveryText, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/**
+ * The one promise the recovery feature makes, executed for real:
+ * seal with key A → export a bundle under a passphrase → recover **without A**
+ * → compare bytes.
+ *
+ * Deliberately uses a throwaway passphrase derived from nothing the user typed,
+ * because this is a self-test, not the export flow. The exported bundle string
+ * is never written to disk here.
+ */
+internal suspend fun runRecoveryDrill(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — drill skipped"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(140_000) { ((it * 13) % 251).toByte() }
+    val sealedPath = "$dir/drill.tgce"
+    val recoveredPath = "$dir/drill.recovered"
+    val passphrase = "drill passphrase 2026"
+    try {
+        app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "drill.bin", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        val json = CoreBridge.exportRecovery(
+            sealedPath = sealedPath,
+            keys = listOf(KeyInput.Vault(sealKey)),
+            bundlePassphrase = passphrase,
+            nowMs = 1_765_400_000_000uL,
+        ) ?: return@withContext "bundle export failed (${CoreBridge.loadError})"
+
+        // Object counts come from the bundle itself, not from our optimism.
+        val summary = CoreBridge.inspectRecovery(json)
+            ?: return@withContext "bundle unreadable (${CoreBridge.loadError})"
+
+        val recovered = CoreBridge.recoverWithBundle(
+            bundleJson = json,
+            sealedPath = sealedPath,
+            bundlePassphrase = passphrase,
+            outPath = recoveredPath,
+        ) ?: return@withContext "recovery failed (${CoreBridge.loadError})"
+
+        val expected = plain.copyOfRange(0, recovered.plaintextBytes.toInt())
+        val got = java.io.File(recoveredPath).readBytes()
+        val same = got.contentEquals(expected)
+        "Recovery: ${summary.objectCount} object(s) in bundle, " +
+            "${recovered.plaintextBytes} B recovered — " +
+            if (same) "matches original" else "MISMATCH"
+    } catch (e: Exception) {
+        "Recovery drill FAILED (${e.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+        runCatching { java.io.File(recoveredPath).delete() }
     }
 }
 

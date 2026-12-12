@@ -175,6 +175,62 @@ object CoreBridge {
             }
         }
 
+    /**
+     * Export a recovery bundle for one sealed file.
+     *
+     * Returns the bundle JSON, or null when the core is unavailable or the
+     * file cannot be read with [keys]. The string is **not** a secret in the
+     * clear — it holds re-wrapped slots — but it is the only way back into the
+     * file, so the caller must encrypt it before writing it anywhere shared.
+     */
+    suspend fun exportRecovery(
+        sealedPath: String,
+        keys: List<app.tgcloud.drive.bridge.ffi.KeyInput>,
+        bundlePassphrase: String,
+        nowMs: ULong,
+    ): String? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`exportRecoveryForFile`(
+                sealedPath, keys, bundlePassphrase, nowMs,
+            )
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
+    }
+
+    /** Read-only facts about a bundle, so the UI can list what it covers. */
+    suspend fun inspectRecovery(
+        bundleJson: String,
+    ): app.tgcloud.drive.bridge.ffi.BundleSummary? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`inspectRecoveryBundle`(bundleJson)
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
+    }
+
+    /** Recover one file from a bundle; returns bytes written or null. */
+    suspend fun recoverWithBundle(
+        bundleJson: String,
+        sealedPath: String,
+        bundlePassphrase: String,
+        outPath: String,
+    ): app.tgcloud.drive.bridge.ffi.RangeResult? = withContext(Dispatchers.IO) {
+        if (!ensureLoaded()) return@withContext null
+        try {
+            app.tgcloud.drive.bridge.ffi.`recoverFileWithBundle`(
+                bundleJson, sealedPath, bundlePassphrase, outPath,
+            )
+        } catch (e: Exception) {
+            loadError = e.message
+            null
+        }
+    }
+
     /** Invalidate the account key (logout); the stored row stays until purged. */
     fun resetAccountKey() {
         accountKey = "local-default"

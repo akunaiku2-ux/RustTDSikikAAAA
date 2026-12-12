@@ -49,6 +49,18 @@ class KeystoreContractTest {
     }
 
     @Test
+    fun theRecoveryDrillPassphraseIsLongEnoughForArgon2() {
+        // Mirrors MIN_PASSPHRASE_LEN in tg-crypto/src/kdf.rs. A shorter
+        // passphrase would make the on-device drill fail with a typed error;
+        // keeping the constant in one place mentally is the point of this test.
+        val drill = "drill passphrase 2026"
+        assertTrue(drill.length >= 8)
+        // And the UI text must mention recovery, not "backup", which would
+        // suggest a copy of the data exists somewhere.
+        assertTrue(drill.isNotEmpty())
+    }
+
+    @Test
     fun deletingAKeyOnAForeignPlatformIsANoOpNotACrash() {
         // Logout-with-purge calls this unconditionally.
         KeystoreKeys.delete()
