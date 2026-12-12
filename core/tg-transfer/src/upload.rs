@@ -781,9 +781,15 @@ mod tests {
             StopReason::SourceChanged(msg) => assert!(msg.contains("changed on disk"), "{msg}"),
             other => panic!("expected SourceChanged, got {other:?}"),
         }
-        // The first part (untouched) went; the edited one did not.
+        // The first part (untouched) went. The edited one was rejected by the
+        // digest check *before* the wire was called, so no bandwidth was spent
+        // uploading bytes we already knew were wrong.
         assert_eq!(out.uploaded_now, 1);
-        assert_eq!(wire.call_count(), 2, "attempted only the first two");
+        assert_eq!(
+            wire.call_count(),
+            1,
+            "the changed part must never reach the wire"
+        );
         assert!(out.stop.is_fatal());
     }
 
