@@ -291,7 +291,11 @@ fn open_with_any<T>(
         .iter()
         .filter(|m| matches!(m, KeyMaterial::Vault(_)))
         .collect();
-    ordered.extend(materials.iter().filter(|m| !matches!(m, KeyMaterial::Vault(_))));
+    ordered.extend(
+        materials
+            .iter()
+            .filter(|m| !matches!(m, KeyMaterial::Vault(_))),
+    );
     let mut last: Option<BridgeError> = None;
     for material in ordered {
         match attempt(material) {
