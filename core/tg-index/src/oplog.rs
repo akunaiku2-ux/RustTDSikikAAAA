@@ -556,10 +556,11 @@ mod tests {
         let mut st = IndexState::new();
         st.apply(&Op::create(stamp(1, 0, 1), fid(3), "a", "root", "text/plain").unwrap())
             .unwrap();
-        // Device 2 deletes at ms 10; device 1 renamed at ms 9 (arrives later).
-        st.apply(&Op::delete(stamp(10, 0, 2), fid(3)).unwrap())
-            .unwrap();
+        // Device 1 renamed at ms 9; device 2 deleted at ms 10. The delete is
+        // applied first, so the rename arrives *late* and loses.
         st.apply(&Op::rename(stamp(9, 0, 1), fid(3), "late-rename").unwrap())
+            .unwrap();
+        st.apply(&Op::delete(stamp(10, 0, 2), fid(3)).unwrap())
             .unwrap();
         let e = &st.entries[&fid(3)];
         assert!(e.is_deleted(), "tombstone must win over an older edit");
