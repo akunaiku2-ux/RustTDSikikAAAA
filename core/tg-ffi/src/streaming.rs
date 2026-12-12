@@ -82,16 +82,21 @@ impl StreamHandle {
 /// `keys` must open the object. Returns a typed error when the file is not
 /// readable with those keys — never a server that 400s on every request.
 #[uniffi::export]
-pub fn open_stream(sealed_path: String, display_name: String, keys: Vec<KeyInput>) -> Result<Arc<StreamHandle>, BridgeError> {
+pub fn open_stream(
+    sealed_path: String,
+    display_name: String,
+    keys: Vec<KeyInput>,
+) -> Result<Arc<StreamHandle>, BridgeError> {
     if display_name.is_empty() {
         return Err(BridgeError::InvalidArgument {
             reason: "display_name must not be empty".into(),
         });
     }
     let material = to_material(&keys)?;
-    let mut handle = std::fs::File::open(Path::new(&sealed_path)).map_err(|e| BridgeError::Storage {
-        reason: format!("{sealed_path}: {e}"),
-    })?;
+    let mut handle =
+        std::fs::File::open(Path::new(&sealed_path)).map_err(|e| BridgeError::Storage {
+            reason: format!("{sealed_path}: {e}"),
+        })?;
     let opened = tg_crypto::read_header(&mut handle).map_err(BridgeError::from)?;
     let content_key = open_with_any(&material, |m| {
         tg_crypto::open_content_key(&opened.header, m)
@@ -155,7 +160,7 @@ fn core_error_is_mapped(e: CoreError) -> BridgeError {
 mod tests {
     use super::*;
     use crate::encryption::{encrypt_bytes, SealOptions};
-    use tg_crypto::{seal, KeyMaterial, Key32, SealRequest};
+    use tg_crypto::{seal, Key32, KeyMaterial, SealRequest};
 
     fn temp_sealed(tag: &str, len: usize) -> (std::path::PathBuf, Vec<u8>, Vec<u8>) {
         let dir = std::env::temp_dir().join(format!(
@@ -302,7 +307,9 @@ mod tests {
         encrypt_bytes(
             plain.clone(),
             sealed_path.display().to_string(),
-            vec![KeyInput::Vault { key: vec![0x21u8; 32] }],
+            vec![KeyInput::Vault {
+                key: vec![0x21u8; 32],
+            }],
             SealOptions {
                 name: "c.mp4".into(),
                 mime: None,
@@ -313,7 +320,9 @@ mod tests {
         let handle = open_stream(
             sealed_path.display().to_string(),
             "c.mp4".into(),
-            vec![KeyInput::Vault { key: vec![0x21u8; 32] }],
+            vec![KeyInput::Vault {
+                key: vec![0x21u8; 32],
+            }],
         )
         .unwrap();
         assert_eq!(handle.info().plaintext_bytes, plain.len() as u64);

@@ -2320,6 +2320,7 @@ dependencies = [
  "tg-core-types",
  "tg-crypto",
  "tg-store",
+ "tg-stream",
  "tg-telegram",
  "thiserror 2.0.21",
  "tokio",
