@@ -12,7 +12,6 @@
 // UniFFI's generated scaffolding contains `unsafe extern "C"` glue that we do
 // not author. All hand-written logic lives in `unsafe_code`-forbidden crates.
 
-use tg_core_types::AppConfig;
 use uniffi::export;
 
 pub mod api;
@@ -30,11 +29,6 @@ pub async fn ping() -> u32 {
     BRIDGE_VERSION
 }
 
-/// Default application configuration as JSON (non-secret values only).
-#[export(async_runtime = "tokio")]
-pub async fn default_config_json() -> String {
-    serde_json::to_string(&AppConfig::default()).unwrap_or_else(|_| "{}".to_string())
-}
 
 #[cfg(test)]
 mod tests {
