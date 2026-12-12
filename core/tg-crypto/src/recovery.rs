@@ -161,7 +161,9 @@ impl RecoveryBundle {
 
     /// Slots listed for `object_id` (hex header hash).
     pub fn slots_for(&self, object_id: &str) -> Option<&BundleObject> {
-        self.objects.iter().find(|o| o.object_id.eq_ignore_ascii_case(object_id))
+        self.objects
+            .iter()
+            .find(|o| o.object_id.eq_ignore_ascii_case(object_id))
     }
 }
 
@@ -193,7 +195,11 @@ pub fn export_object(
 }
 
 /// Build a bundle from prepared objects.
-pub fn build(objects: Vec<BundleObject>, passphrase: &str, created_at_ms: u64) -> CoreResult<RecoveryBundle> {
+pub fn build(
+    objects: Vec<BundleObject>,
+    passphrase: &str,
+    created_at_ms: u64,
+) -> CoreResult<RecoveryBundle> {
     let mut bundle = RecoveryBundle {
         format: BUNDLE_FORMAT.to_string(),
         v: BUNDLE_VERSION,
@@ -207,11 +213,7 @@ pub fn build(objects: Vec<BundleObject>, passphrase: &str, created_at_ms: u64) -
 }
 
 /// Recover the content key for `object_id` from `bundle` using `passphrase`.
-pub fn recover(
-    bundle: &RecoveryBundle,
-    object_id: &str,
-    passphrase: &str,
-) -> CoreResult<Key32> {
+pub fn recover(bundle: &RecoveryBundle, object_id: &str, passphrase: &str) -> CoreResult<Key32> {
     if !bundle.passphrase_matches(passphrase)? {
         return Err(CoreError::InvalidArgument(
             "recovery passphrase does not match this bundle".into(),
@@ -294,8 +296,13 @@ mod tests {
             object_id: "bb".repeat(32),
             slots: quick()[0].slots.clone(),
         });
-        assert_ne!(bundle.expected_check("a long bundle passphrase").unwrap(), original);
-        assert!(!bundle.passphrase_matches("a long bundle passphrase").unwrap());
+        assert_ne!(
+            bundle.expected_check("a long bundle passphrase").unwrap(),
+            original
+        );
+        assert!(!bundle
+            .passphrase_matches("a long bundle passphrase")
+            .unwrap());
     }
 
     #[test]
@@ -324,11 +331,11 @@ mod tests {
     #[test]
     fn export_keeps_existing_slots_and_adds_the_bundle_one() {
         let content = Key32::from_bytes([9u8; 32]);
-        let existing = vec![wrap_content_key(
-            &content,
-            &KeyMaterial::Vault(Key32::from_bytes([4u8; 32])),
-        )
-        .unwrap()];
+        let existing =
+            vec![
+                wrap_content_key(&content, &KeyMaterial::Vault(Key32::from_bytes([4u8; 32])))
+                    .unwrap(),
+            ];
         let entry = export_object(
             &"ab".repeat(32),
             &content,
@@ -375,7 +382,10 @@ mod tests {
         // base64 field.
         let bundle = build(quick(), "a long bundle passphrase", 1).unwrap();
         let text = bundle.to_json().unwrap();
-        assert!(!text.contains("wrapped_key_b64"), "no raw wrapped key field");
+        assert!(
+            !text.contains("wrapped_key_b64"),
+            "no raw wrapped key field"
+        );
         assert!(text.contains("blob_hex"));
         assert_eq!(base64_decode(&base64_encode(b"x")).unwrap(), b"x");
     }
