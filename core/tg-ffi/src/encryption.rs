@@ -400,14 +400,22 @@ impl From<CoreError> for BridgeError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests_support {
+    use super::SealOptions;
     use std::path::PathBuf;
 
-    struct TempDir(PathBuf);
+    pub fn opts(name: &str) -> SealOptions {
+        SealOptions {
+            name: name.to_string(),
+            mime: Some("application/octet-stream".into()),
+            chunk_size: 64 * 1024,
+        }
+    }
+
+    pub struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new(tag: &str) -> Self {
+        pub fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "tgce-ffi-{tag}-{}-{:?}",
                 std::process::id(),
@@ -418,7 +426,7 @@ mod tests {
             Self(dir)
         }
 
-        fn path(&self, name: &str) -> String {
+        pub fn path(&self, name: &str) -> String {
             self.0.join(name).to_string_lossy().into_owned()
         }
     }
@@ -428,19 +436,18 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::{opts, TempDir};
+    use super::*;
+
 
     fn vault_key() -> Vec<KeyInput> {
         vec![KeyInput::Vault {
             key: vec![0x5Au8; 32],
         }]
-    }
-
-    fn opts(name: &str) -> SealOptions {
-        SealOptions {
-            name: name.to_string(),
-            mime: Some("application/octet-stream".into()),
-            chunk_size: 64 * 1024,
-        }
     }
 
     #[test]
@@ -640,5 +647,204 @@ mod tests {
             decrypt_file_info(dir.path("w.tgce"), vault_key()).unwrap(),
             "whole.bin"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recovery bundles
+// ---------------------------------------------------------------------------
+
+/// Export one sealed file into a recovery bundle, returning the bundle as JSON.
+///
+/// Kotlin writes the string wherever the user asked (share sheet, SD card) and
+/// **encrypts it locally first** when a Keystore key is available. The bundle
+/// itself is already ciphertext-of-slots; the extra local layer is for the
+/// passphrase-check line and the file list.
+#[uniffi::export]
+pub fn export_recovery_for_file(
+    sealed_path: String,
+    keys: Vec<KeyInput>,
+    bundle_passphrase: String,
+    now_ms: u64,
+) -> Result<String, BridgeError> {
+    let material = to_material(&keys)?;
+    let blob = read_capped(Path::new(&sealed_path))?;
+    let (header_bytes, _) = tg_crypto::split_blob(&blob)?;
+    let header = tg_crypto::ObjectHeader::from_bytes(&header_bytes)?;
+    let content_key = open_with_any(&material, |m| tg_crypto::open_content_key(&header, m))?;
+    let object_id = header_hash_hex(&header_bytes);
+    let entry = tg_crypto::export_object(
+        &object_id,
+        &content_key,
+        &header.slots,
+        &bundle_passphrase,
+    )?;
+    let bundle = tg_crypto::build_recovery_bundle(vec![entry], &bundle_passphrase, now_ms)?;
+    Ok(bundle.to_json()?)
+}
+
+/// Parse a bundle and report what it covers, without any key.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BundleSummary {
+    pub version: u32,
+    pub object_count: u32,
+    pub created_at_ms: u64,
+    /// Hex header hashes the bundle can help recover.
+    pub object_ids: Vec<String>,
+    /// True when the file is structurally a bundle this build can read.
+    pub readable: bool,
+}
+
+/// Inspect a bundle JSON string.
+#[uniffi::export]
+pub fn inspect_recovery_bundle(json: String) -> Result<BundleSummary, BridgeError> {
+    let bundle = tg_crypto::RecoveryBundle::from_json(&json)?;
+    Ok(BundleSummary {
+        version: u32::from(bundle.v),
+        object_count: bundle.objects.len() as u32,
+        created_at_ms: bundle.created_at_ms,
+        object_ids: bundle.objects.iter().map(|o| o.object_id.clone()).collect(),
+        readable: true,
+    })
+}
+
+/// Recover the content key for one object from a bundle and prove it works by
+/// decrypting the object's first range.
+///
+/// Returning "ok" only after an actual decryption is deliberate: a bundle that
+/// parses but carries the wrong slots must not be reported as a success.
+#[uniffi::export]
+pub fn recover_file_with_bundle(
+    bundle_json: String,
+    sealed_path: String,
+    bundle_passphrase: String,
+    out_path: String,
+) -> Result<RangeResult, BridgeError> {
+    let bundle = tg_crypto::RecoveryBundle::from_json(&bundle_json)?;
+    let blob = read_capped(Path::new(&sealed_path))?;
+    let (header_bytes, _) = tg_crypto::split_blob(&blob)?;
+    let header = tg_crypto::ObjectHeader::from_bytes(&header_bytes)?;
+    let object_id = header_hash_hex(&header_bytes);
+    let content_key = tg_crypto::recover_object(&bundle, &object_id, &bundle_passphrase)?;
+    let material = KeyMaterial::Vault(content_key);
+    let len = header.plaintext_size.min(64 * 1024);
+    let read = open_range(&blob, &material, 0, len)?;
+    write_atomically(Path::new(&out_path), &read.plaintext)?;
+    Ok(RangeResult {
+        plaintext_bytes: read.plaintext.len() as u64,
+        cipher_offset: read.cipher_offset,
+        cipher_len: read.cipher_len,
+    })
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::tests_support::{opts, TempDir};
+    use super::*;
+
+    #[test]
+    fn a_bundle_recovers_a_file_after_the_original_key_is_gone() {
+        let dir = TempDir::new("bundle");
+        let plain = b"important bytes".repeat(5_000); // 75 000 bytes
+        let original = vec![KeyInput::Vault { key: vec![0x77u8; 32] }];
+        encrypt_bytes(
+            plain.clone(),
+            dir.path("doc.tgce"),
+            original.clone(),
+            SealOptions {
+                name: "doc.bin".into(),
+                mime: None,
+                chunk_size: 64 * 1024,
+            },
+        )
+        .unwrap();
+
+        let json = export_recovery_for_file(
+            dir.path("doc.tgce"),
+            original,
+            "bundle passphrase here".into(),
+            1_765_400_000_000,
+        )
+        .unwrap();
+        let summary = inspect_recovery_bundle(json.clone()).unwrap();
+        assert_eq!(summary.object_count, 1);
+        assert_eq!(summary.version, 1);
+        assert!(summary.readable);
+
+        // The original vault key is *not* supplied here: only the bundle.
+        let read = recover_file_with_bundle(
+            json,
+            dir.path("doc.tgce"),
+            "bundle passphrase here".into(),
+            dir.path("recovered.bin"),
+        )
+        .unwrap();
+        assert_eq!(read.plaintext_bytes, 64 * 1024);
+        assert_eq!(
+            std::fs::read(dir.path("recovered.bin")).unwrap(),
+            &plain[..64 * 1024]
+        );
+    }
+
+    #[test]
+    fn a_wrong_bundle_passphrase_is_refused_with_a_clear_reason() {
+        let dir = TempDir::new("bundle-wrong");
+        let keys = vec![KeyInput::Vault { key: vec![0x11u8; 32] }];
+        encrypt_bytes(b"x".repeat(1000), dir.path("a.tgce"), keys.clone(), opts("a")).unwrap();
+        let json =
+            export_recovery_for_file(dir.path("a.tgce"), keys, "right passphrase ok".into(), 1)
+                .unwrap();
+        match recover_file_with_bundle(
+            json,
+            dir.path("a.tgce"),
+            "wrong passphrase ok".into(),
+            dir.path("out"),
+        ) {
+            Err(BridgeError::InvalidArgument { reason }) => {
+                assert!(reason.contains("does not match"), "{reason}")
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_bundle_for_another_object_does_not_unlock_this_one() {
+        let dir = TempDir::new("bundle-other");
+        let keys = vec![KeyInput::Vault { key: vec![0x22u8; 32] }];
+        encrypt_bytes(b"first".to_vec(), dir.path("one.tgce"), keys.clone(), opts("one"))
+            .unwrap();
+        encrypt_bytes(b"second".to_vec(), dir.path("two.tgce"), keys.clone(), opts("two"))
+            .unwrap();
+        let json = export_recovery_for_file(
+            dir.path("one.tgce"),
+            keys,
+            "bundle passphrase here".into(),
+            1,
+        )
+        .unwrap();
+        match recover_file_with_bundle(
+            json,
+            dir.path("two.tgce"),
+            "bundle passphrase here".into(),
+            dir.path("out"),
+        ) {
+            Err(BridgeError::Storage { reason }) => assert!(reason.contains("no slots"), "{reason}"),
+            other => panic!("expected NotFound-as-Storage, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_corrupt_bundle_json_is_a_typed_error() {
+        assert!(inspect_recovery_bundle("{not json".into()).is_err());
+        let mut json = String::from("{\"format\":\"TGCE-recovery\",\"v\":9,");
+        json.push_str("\"created_at_ms\":0,\"objects\":[],\"check\":\"");
+        json.push_str(&"0".repeat(64));
+        json.push_str("\"}");
+        match inspect_recovery_bundle(json) {
+            Err(BridgeError::InvalidArgument { reason }) => {
+                assert!(reason.contains("version"), "{reason}")
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
     }
 }
