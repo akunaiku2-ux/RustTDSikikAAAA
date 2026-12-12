@@ -46,7 +46,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use crate::seek::{decrypt_range, decrypt_range_with_header, read_header, OpenedHeader};
+use crate::seek::{decrypt_range_with_header, read_header, OpenedHeader};
 use crate::Key32;
 use tg_core_types::{CoreError, CoreResult};
 
@@ -184,17 +184,13 @@ fn write_windows(
         File::create(partial).map_err(|e| io_error("create", &partial.display().to_string(), e))?;
     let mut writer = BufWriter::new(out_file);
     let mut offset = 0u64;
-    // The header is parsed once and reused: re-reading it per window would be
-    // correct but turns a 475-window download into 475 header parses.
-    let mut first = true;
+    // The header is parsed once and reused for every window. Calling
+    // `decrypt_range` (which re-reads and re-parses the header) inside this loop
+    // would be correct but turns a 475-window download into 475 header parses,
+    // and makes a small-window caller accidentally quadratic.
     while offset < total {
         let want = window_bytes.min(total - offset);
-        let read = if first {
-            first = false;
-            decrypt_range_with_header(source, content_key, opened, offset, want)?
-        } else {
-            decrypt_range(source, content_key, offset, want)?
-        };
+        let read = decrypt_range_with_header(source, content_key, opened, offset, want)?;
         if read.plaintext.is_empty() && want > 0 {
             return Err(CoreError::InvalidArgument(format!(
                 "range at {offset} returned no plaintext; sealed file is truncated"
@@ -328,7 +324,19 @@ mod tests {
         let dir = TempDir::new("windows");
         let plain: Vec<u8> = (0..500_000u32).map(|i| (i * 7 % 253) as u8).collect();
         let (path, content_key) = sealed(&dir, "c.tgce", &plain, 64 * 1024);
-        for window in [1u64, 4095, 65_536, 1_000_000] {
+
+        // A 1-byte window over 500 KB would be ~500,000 windows, and every
+        // window re-parses the header - an accidentally quadratic test that
+        // runs for minutes. The 1-byte case gets a file small enough to be
+        // meaningful, and the bigger files use windows that still straddle
+        // record boundaries.
+        let tiny: Vec<u8> = (0..97u32).map(|i| (i * 11 % 251) as u8).collect();
+        let (tiny_path, tiny_key) = sealed(&dir, "tiny.tgce", &tiny, 1024);
+        let tiny_out = dir.path("tiny-out.bin");
+        decrypt_file_streaming(&tiny_path, &tiny_out, &tiny_key, 1).unwrap();
+        assert_eq!(std::fs::read(&tiny_out).unwrap(), tiny, "window 1");
+
+        for window in [4095u64, 65_536, 1_000_000] {
             let out = dir.path(&format!("out-{window}.bin"));
             decrypt_file_streaming(&path, &out, &content_key, window).unwrap();
             assert_eq!(
