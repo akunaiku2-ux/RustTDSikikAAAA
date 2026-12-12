@@ -268,8 +268,6 @@ pub struct DecryptCursor<'a> {
     header_bytes: Vec<u8>,
     layout: RecordLayout,
     key: Key32,
-    prefix: [u8; crate::NONCE_PREFIX_LEN],
-    hash: [u8; 32],
     /// Byte offset of the first record inside `blob`.
     records_offset: u64,
     position: u64,
@@ -281,20 +279,20 @@ impl<'a> DecryptCursor<'a> {
     pub fn new(blob: &'a [u8], key: Key32) -> CoreResult<Self> {
         let (header_bytes, _) = split_blob(blob)?;
         let header = ObjectHeader::from_bytes(&header_bytes)?;
-        let prefix = nonce_prefix(&header)?;
-        let hash = header_hash(&header_bytes);
         let layout = RecordLayout::new(&header, header_bytes.len())?;
-        let position = 0;
+        let records_offset = layout.data_offset;
+        // Validate the nonce prefix / tag length now: a header that passes
+        // `validate` but cannot produce a nonce should fail at construction,
+        // not on the first read.
+        let _ = nonce_prefix(&header)?;
         Ok(Self {
             blob,
             header,
             header_bytes,
             layout,
             key,
-            prefix,
-            hash,
-            records_offset: layout.data_offset,
-            position,
+            records_offset,
+            position: 0,
         })
     }
 

@@ -105,7 +105,7 @@ pub fn header_hash(header_bytes: &[u8]) -> [u8; 32] {
 
 /// Human-checkable form of a header hash (what a recovery bundle pins).
 pub fn header_hash_hex(header_bytes: &[u8]) -> String {
-    sha256_hex(&header_bytes)
+    sha256_hex(header_bytes)
 }
 
 /// Seal one record.
