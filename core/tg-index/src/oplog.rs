@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn replay_of_any_shuffled_order_converges() {
         // Build a mixed op set from three devices, then replay in many orders.
-        let ops = vec![
+        let ops = [
             Op::create(stamp(1, 0, 1), fid(9), "a", "root", "t").unwrap(),
             Op::rename(stamp(2, 0, 1), fid(9), "b").unwrap(),
             Op::move_to(stamp(2, 0, 2), fid(9), "dir").unwrap(),

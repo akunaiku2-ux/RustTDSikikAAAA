@@ -163,11 +163,9 @@ impl<P: PhysicalClock> HlcClock<P> {
         } else {
             // Physical time did not advance (or went backwards): stay at the
             // previous millisecond and use the counter.
-            let next = last_counter.checked_add(1).ok_or_else(|| {
-                // Full: borrow the next millisecond rather than stall.
-                HlcError::CounterExhausted
-            });
-            if next.is_err() {
+            // A full counter borrows the next millisecond rather than stalling.
+            let next = last_counter.checked_add(1);
+            if next.is_none() {
                 self.overflows = self.overflows.saturating_add(1);
                 let bumped = last_ms.checked_add(1).ok_or(HlcError::RangeExhausted)?;
                 if bumped > MAX_MS {
@@ -175,7 +173,10 @@ impl<P: PhysicalClock> HlcClock<P> {
                 }
                 self.last = (bumped, 0);
             } else {
-                self.last = (last_ms, next?);
+                self.last = (
+                    last_ms,
+                    next.ok_or(HlcError::CounterExhausted)?,
+                );
             }
         }
         Ok(self.last())
