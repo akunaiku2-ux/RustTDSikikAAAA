@@ -279,6 +279,33 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F8b — Whole-file decrypt (the download side)
+
+Before this phase a large file could be **uploaded** in parts and **streamed**
+over HTTP, but there was no way to write it back to disk: the only whole-file
+path read the entire blob into memory with a hard 256 MiB cap. For the files
+this project exists for, "you can get it back" was false.
+
+`tg_crypto::decrypt_file` streams window by window:
+
+| Property | How | Test |
+|---|---|---|
+| Bounded memory | one 4 MiB window at a time | a 64 MB file decrypts |
+| Atomic output | write `<out>.part`, rename on success | failure leaves no output |
+| Verified output | plaintext hashed while written, mismatch **deletes** | digest mismatch |
+| Suspends on any window size | 1 B … 1 MB windows give identical bytes | 4 window sizes |
+| Truncation is an error | short ciphertext never yields a short file | truncated blob |
+
+Exposed as `sealed_facts` (no key) and `decrypt_file_to_path`, plus a **Test
+whole-file decrypt** button that seals 6 MB — more than one window — and compares
+the bytes.
+
+Run **`49024582672`** · `tg_crypto` **58** tests (was 47) · Rust **331**; run
+**`49025251530`** 6/6 with the device button · APK **23,651,274 B**.
+
+**Not wired:** nothing downloads from Telegram yet. The sealed file on disk is
+the input; fetching it needs a live session.
+
 ### F8a — Resumable uploader (the missing orchestrator)
 
 `tg_transfer::upload` connects the three pieces that existed separately: the

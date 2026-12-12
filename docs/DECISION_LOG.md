@@ -962,3 +962,65 @@ the first code in this project that needs a real login.
 
 **Verified:** run `49012552507` (reported as `49012546249`) — Rust **320** tests,
 `tg_transfer` **41** (was 22), Kotlin **23**, APK 23,635,914 B, natives complete.
+
+## D-042 · A 1.9 GB file could be uploaded but never opened
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F8b · **Label:** `[HASIL-CI]`
+
+**The gap.** After F8a the uploader could push a 1.9 GB file to Telegram in
+parts, and the streaming server could serve ranges from it. But the only
+whole-file decrypt paths were:
+
+| Function | Problem |
+|---|---|
+| `decrypt_range_to_file` | reads the **entire** blob into memory (`read_capped`, hard stop at 256 MiB) to decrypt a slice |
+| `decrypt_file_info` | reads the entire blob just to return the file name |
+
+So the headline feature — "your big file is safe in Telegram and you can get it
+back" — was false for exactly the files that motivated the project. A part
+manifest and a range server do not help if nothing can write the plaintext out.
+
+**Fix: `tg_crypto::decrypt_file`.** One pass, window by window:
+
+```text
+header parsed ONCE
+  └─ for each window of <= 4 MiB plaintext:
+       read only the records covering it, decrypt, hash, write
+```
+
+Three properties that are the point of the module:
+
+1. **Bounded memory.** Peak allocation is one window plus its records,
+   independent of file size. A 64 MB file is a test case; 1.9 GB is arithmetic.
+2. **Atomic output.** Plaintext goes to `<out>.part` and is renamed only on
+   success; any error deletes it. A cancelled download never leaves a file that
+   looks finished.
+3. **Verified output.** The plaintext is hashed while it is written and compared
+   with the manifest's `whole_sha256`; a mismatch **deletes** the file. A file
+   that decrypts into the wrong bytes is the one failure mode that would look
+   like success.
+
+**Two bugs found in my own code, both caught by CI:**
+
+* The window loop called `decrypt_range`, which re-reads and re-parses the
+  header, **once per window** — accidentally quadratic for small windows, and a
+  475-parse cost for a 1.9 GB download. Fixed to `decrypt_range_with_header`
+  with the header parsed once. The test that exposed it used a 1-byte window
+  over 500 KB, which was itself accidentally quadratic; it now uses a 1-byte
+  window over 97 bytes and normal windows over the large file.
+* A test sealed a file with a 1 KiB chunk. The container's minimum is 64 KiB, so
+  the test asserted something the format forbids. Fixed, and the failure message
+  (`chunk_size 1024 outside 65536..=16777216`) is now recorded here because it is
+  the kind of boundary detail that is easy to forget.
+
+**Exposed on the bridge:** `sealed_facts` (size/structure, **no key**) and
+`decrypt_file_to_path(..., expected_sha256)`, plus a **Test whole-file decrypt**
+button that seals 6 MB — deliberately more than one window — decrypts it to
+disk, and compares the bytes.
+
+**Verified:** run `49024582672` (reported `49024577741`) — `tg_crypto` **58**
+tests (was 47), Rust **331**; run `49025251530` 6/6 green with the device button,
+APK 23,651,274 B.
+
+**Still not done:** nothing here downloads from Telegram. The ciphertext file on
+disk is the input; fetching it is the next step and the first one that needs a
+live session.
