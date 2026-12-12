@@ -103,10 +103,7 @@ pub fn validate_phone(raw: &str) -> Result<String, LoginFailure> {
     let has_plus = trimmed.starts_with('+');
     let has_idd = trimmed.starts_with("00");
     // Strip formatting characters people paste from contact lists.
-    let digits: String = trimmed
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect();
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
     if !has_plus && !has_idd {
         return Err(LoginFailure::invalid_argument(
             "phone number must start with '+' and the country code (e.g. +31 6 1234 5678)",
@@ -360,9 +357,15 @@ mod tests {
     #[test]
     fn international_numbers_are_canonicalised() {
         assert_eq!(validate_phone("+31 6 1234 5678").unwrap(), "+31612345678");
-        assert_eq!(validate_phone("  +62 (812) 3456-7890 ").unwrap(), "+6281234567890");
+        assert_eq!(
+            validate_phone("  +62 (812) 3456-7890 ").unwrap(),
+            "+6281234567890"
+        );
         // 00 is the ITU international prefix and must be honoured.
-        assert_eq!(validate_phone("0062 812 3456 7890").unwrap(), "+00628123456789");
+        assert_eq!(
+            validate_phone("0062 812 3456 7890").unwrap(),
+            "+00628123456789"
+        );
     }
 
     #[test]

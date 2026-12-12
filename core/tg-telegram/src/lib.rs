@@ -14,8 +14,8 @@
 #![forbid(unsafe_code)]
 
 pub mod invocation;
-pub mod login;
 pub mod live;
+pub mod login;
 pub mod seal;
 pub mod session_bridge;
 pub mod session_store;
@@ -26,12 +26,12 @@ pub use crate::ErrorKind as TelegramErrorKind;
 pub use invocation::{
     classify_rpc, classify_transport, is_retryable, RpcFailure, TransportFailure,
 };
+pub use live::{
+    batch, plan_range, validate_part, GrammersClient, PostTarget, RangePlan, RemoteDocument,
+};
 pub use login::{
     login_error_kind, normalize_code, validate_password, validate_phone, LoginFailure, LoginNext,
     LoginSession,
-};
-pub use live::{
-    batch, plan_range, validate_part, GrammersClient, PostTarget, RangePlan, RemoteDocument,
 };
 pub use seal::{open_frame, seal_frame, session_aad, SealKey};
 pub use session_bridge::DbSession;
