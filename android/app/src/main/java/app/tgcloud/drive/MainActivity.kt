@@ -97,7 +97,9 @@ internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
             "Rust core: unavailable ($why)"
         }
     }
-    val abi = if (status.bridgeVersion == CoreBridge.BRIDGE_VERSION) {
+    // UniFFI maps Rust `u32` to Kotlin `UInt`; compare as Long so the check
+    // holds regardless of the mapped width.
+    val abi = if (status.bridgeVersion.toLong() == CoreBridge.BRIDGE_VERSION.toLong()) {
         "bridge v${status.bridgeVersion}"
     } else {
         "BRIDGE MISMATCH: app v${CoreBridge.BRIDGE_VERSION}, core v${status.bridgeVersion}"

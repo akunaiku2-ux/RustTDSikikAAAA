@@ -14,7 +14,7 @@ import org.junit.Test
 class CoreStatusTextTest {
 
     private fun status(
-        bridgeVersion: Int = CoreBridge.BRIDGE_VERSION,
+        bridgeVersion: UInt = CoreBridge.BRIDGE_VERSION.toUInt(),
         coreVersion: String = "0.1.0",
         arm64: Boolean = true,
         storedSessions: ULong = 0uL
@@ -42,7 +42,7 @@ class CoreStatusTextTest {
 
     @Test
     fun bridgeMismatch_isNeverSilent() {
-        val line = coreStatusLine(status(bridgeVersion = 7), probed = true)
+        val line = coreStatusLine(status(bridgeVersion = 7u), probed = true)
         assertTrue(line, line.contains("BRIDGE MISMATCH"))
         assertTrue(line, line.contains("app v1"))
         assertTrue(line, line.contains("core v7"))
