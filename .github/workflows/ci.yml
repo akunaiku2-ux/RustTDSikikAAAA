@@ -145,6 +145,16 @@ jobs:
           mkdir -p "${CI_LOG_DIR}"
           cargo test --workspace 2>&1 | tee "${CI_LOG_DIR}/test.log"
 
+      # Per-crate test counts. The published report only keeps the last 200
+      # lines of each log, which hides the earlier crates; this summary is the
+      # evidence behind any "N tests" claim in docs/STATUS.md.
+      - name: Test count summary
+        if: always()
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/ci/test_summary.py" "$GITHUB_WORKSPACE/core/ci-logs/test.log" \
+            | tee "$GITHUB_WORKSPACE/core/ci-logs/test-summary.log"
+
       - name: Upload job logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

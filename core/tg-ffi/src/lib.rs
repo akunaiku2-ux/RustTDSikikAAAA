@@ -13,11 +13,13 @@
 // not author. All hand-written logic lives in `unsafe_code`-forbidden crates.
 
 pub mod api;
+pub mod encryption;
 pub mod session;
 
 uniffi::setup_scaffolding!();
 
 pub use api::*;
+pub use encryption::*;
 pub use session::*;
 
 /// Bridge version (bumped on breaking UDL changes).
