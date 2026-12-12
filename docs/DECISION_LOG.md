@@ -396,3 +396,68 @@ functions: `probe_range_plan` and `probe_classify_message`. They are labeled
 TEMPORARY in the source. They must be replaced by the real F4 API surface
 (session status, upload job control) or deleted before F4 exits; leaving them
 would put dead surface in the shipped Kotlin bindings.
+
+### D-026 · F4 API surface replaces the F3 probes (closes D-025)
+
+`core/tg-ffi/src/api.rs` is now the entire Kotlin-visible contract. The two
+TEMPORARY probes are gone; their computation survives under real names
+(`range_plan`, `classify_telegram_error`). The surface is deliberately small
+and testable without a device:
+
+| Export | Kind | Returns |
+|---|---|---|
+| `ping` | async | `u32` bridge ABI |
+| `core_status` | async | `CoreStatus { bridge_version, core_version, arm64, stored_sessions }` |
+| `range_plan(offset, length, file_size)` | async | `RangePlanDto` |
+| `classify_telegram_error(code, name, value)` | async | `ClassificationDto` |
+| `default_config_json` | async | JSON of non-secret defaults |
+| `parse_config_json(json)` | sync | `AppConfigDto` or `InvalidConfiguration` |
+| `validate_part(name, size)` | sync | `()` or `InvalidArgument` |
+
+Rules encoded in the module and enforced by tests:
+* **No secret ever crosses the bridge in a return value** — `CoreStatus` carries
+  a session *count*, never bytes.
+* **No panics cross the bridge** — every fallible call returns a typed
+  `BridgeException` with a `reason`.
+* `stored_sessions` is `0` until the store is wired (F4.5), rather than a
+  plausible-looking fake.
+
+Three implementation traps were hit and are now documented in code comments:
+1. UniFFI 0.28.3 generates `override val message` for field-carrying error
+   variants → the payload field **must not** be called `message`; ours is
+   `reason`.
+2. `#[export(async_runtime = "tokio")]` on a **synchronous** `fn` is a compile
+   error ("Function not async"); the two sync exports carry a bare `#[export]`.
+3. Exports must exist **once** in the crate: a leftover copy in `lib.rs` fails
+   the whole build with "symbol `UNIFFI_META_TG_FFI_FUNC_*` is already defined".
+
+### D-027 · Kotlin bindings are generated from the shipped cdylib, in CI
+
+The app compiles against bindings that did not exist in the repository before
+F4. Decision: **generate, never hand-write, never commit**.
+
+* `core/tg-uniffi-bindgen` is a workspace binary crate pinned to the same
+  `uniffi` version as `tg-ffi` (`workspace = true`). A version skew would pass
+  compilation and fail at runtime with "UniFFI API checksum mismatch".
+* `scripts/gen-kotlin-bindings.sh` builds a **host** cdylib and runs
+  `uniffi-bindgen generate --library` in library mode, so the bindings describe
+  the metadata actually compiled into the scaffolding. The arm64-v8a .so that
+  ships exposes identical symbols.
+* Output lands in `android/core-bridge/.../bridge/ffi/tg_ffi.kt` and is
+  **gitignored**: CI regenerates it before Gradle runs (debug and release
+  workflows both call the script). The script asserts the package name and
+  `cdylib_name = "tg_ffi"`, which is what `CoreBridge` loads.
+* `uniffi.toml` fixes `package_name = "app.tgcloud.drive.bridge.ffi"`, so the
+  generated package is stable and reviewable.
+
+**Kotlin-side pitfalls that compile silently but misbehave** (now guarded by
+fully-qualified calls + comments in `CoreBridge.kt`):
+* A member function shadows a same-named top-level import, so
+  `coreStatus()` inside `CoreBridge.coreStatus()` would recurse forever. All
+  FFI calls are written as `app.tgcloud.drive.bridge.ffi.<fn>(...)`.
+* UniFFI renames an error `XxxError` to `XxxException` on the Kotlin side, and
+  maps Rust `u32` to `UInt` — both caught by real compiles, not by review.
+
+Evidence: run `48921492178` — 6/6 jobs green, APK **21,072,243 B**, bindgen
+produced `tg_ffi.kt` (59,274 B) and `:app:testDebugUnitTest` ran the JVM tests
+for the status line (`CoreStatusTextTest`).

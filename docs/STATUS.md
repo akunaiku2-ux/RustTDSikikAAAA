@@ -144,12 +144,34 @@ Known gap (D-024): `grammers-client` does not re-export the transport error
 type, so a 404 seen as `Transport` is classified transient, not auth.
 
 F3 core is now complete. Remaining wiring (oplog persistence into `tg-store`,
-upload engine) moves into F4 alongside the UniFFI/Kotlin surface. Temporary
-probes added to `tg-ffi` must be replaced by the real F4 API (D-025).
+upload engine) moves into F4 alongside the UniFFI/Kotlin surface.
+
+### F4 — UniFFI bridge + Kotlin surface · **IN PROGRESS** (API + status landed)
+
+Run `48921492178` · **success** · gates `gate-f4-api`, `gate-f4-android`.
+
+Landed `[HASIL-CI]`:
+1. **Real bridge API** (`core/tg-ffi/src/api.rs`, D-026): typed records
+   (`CoreStatus`, `RangePlanDto`, `ClassificationDto`, `AppConfigDto`) and typed
+   errors (`BridgeException`); the F3 probes are gone (D-025 closed).
+2. **Bindings generated from the shipped cdylib** (D-027): a pinned
+   `uniffi-bindgen` workspace binary, `scripts/gen-kotlin-bindings.sh`, and CI
+   steps in both the debug and release workflows. Generated Kotlin is gitignored
+   and rebuilt on every run; CI asserts its package name and library name.
+3. **CoreBridge + HomeScreen**: the app now loads `libtg_ffi.so` and displays
+   the core's own report — version, ABI, `stored_sessions`, or an explicit
+   "unavailable" line. A bridge/ABI mismatch is shown loudly, never hidden.
+4. **JVM tests** (`CoreStatusTextTest`) run in CI under `:app:testDebugUnitTest`.
+
+**Still open in F4:** session store wiring into `core_status` (count > 0),
+login flow (phone → code → 2FA) through the bridge, upload job control, and
+Compose screens beyond home. No Telegram network call has been made yet; every
+device-level claim remains `[BELUM-DIVERIFIKASI]`.
 
 ## Next steps
 
-1. F3 continued: grammers `Session` impl + `TgClient` (fake-tested first, then
-   the real client behind a feature flag).
-2. `tg-index`: snapshot + oplog with HLC (pure logic, CI-testable).
-3. Then F4: UniFFI surface + Kotlin `ViewModel` + first screens.
+1. F4 continued: expose the sealed session store through the bridge so
+   `stored_sessions` reports real counts, then the login flow.
+2. Upload job control (start/pause/resume/cancel) through the bridge, driven by
+   `tg-transfer`'s state machine.
+3. Kotlin: `ViewModel` + navigation; keep every business decision in Rust.
