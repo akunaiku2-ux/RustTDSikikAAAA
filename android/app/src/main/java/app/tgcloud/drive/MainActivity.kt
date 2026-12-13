@@ -173,6 +173,8 @@ fun HomeScreen(
     var streamBusy by remember { mutableStateOf(false) }
         var roundTripBusy by remember { mutableStateOf(false) }
         var roundTripText by remember { mutableStateOf("") }
+        var updateBusy by remember { mutableStateOf(false) }
+        var updateText by remember { mutableStateOf("") }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -436,6 +438,32 @@ fun HomeScreen(
             Text(text = roundTripText, style = MaterialTheme.typography.bodySmall)
         }
 
+        // Self-update: fetch the newest CI build and install it over this one.
+        //
+        // This exists because the alternative was a manual download and an
+        // uninstall per build, and an uninstall deletes the Telegram session.
+        // The signing key is now stable, so the system accepts the install.
+        Button(
+            enabled = !updateBusy,
+            onClick = {
+                updateBusy = true
+                updateText = "Looking for a newer build…"
+                scope.launch {
+                    updateText = guardedStep("checkForUpdate") {
+                        withContext(Dispatchers.IO) { checkAndInstallUpdate(activity) }
+                    }
+                    updateBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (updateBusy) "Checking for updates…" else "Check for update & install")
+        }
+
+        if (updateText.isNotEmpty()) {
+            Text(text = updateText, style = MaterialTheme.typography.bodySmall)
+        }
+
         // Whole-file decrypt, the counterpart of the TGCE test above. Seal a
         // file larger than one window, decrypt it back to disk, and compare the
         // bytes: this is the download path an external player or the share
@@ -478,6 +506,68 @@ internal suspend fun guardedStep(what: String, block: suspend () -> String): Str
 } catch (t: Throwable) {
     "$what failed: ${t.javaClass.name}: ${t.message ?: "(no message)"}"
 }
+
+/**
+ * Look for a newer build, download it, check it, and hand it to the installer.
+ *
+ * Every step reports what it found. A refusal is a normal outcome — "already up
+ * to date" is the common one — and the sentence says which check said no.
+ */
+internal suspend fun checkAndInstallUpdate(context: android.content.Context): String =
+    withContext(Dispatchers.IO) {
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0)
+        val installedCode = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            installed.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            installed.versionCode.toLong()
+        }
+        val downloaded = UpdateInstaller.download(context).getOrElse { failure ->
+            return@withContext "Could not download an update: " +
+                (failure.message ?: failure.javaClass.simpleName)
+        }
+        val code = readVersionCode(context, downloaded.file)
+        when (val verdict = UpdateInstaller.verdict(
+            downloadedPackage = downloaded.packageName,
+            installedPackage = context.packageName,
+            downloadedVersionCode = code,
+            installedVersionCode = installedCode,
+        )) {
+            is UpdateInstaller.Verdict.Refuse -> {
+                // The file is useless either way; do not leave it in the cache.
+                downloaded.file.delete()
+                "No update installed: ${verdict.reason}"
+            }
+            is UpdateInstaller.Verdict.Ready -> {
+                UpdateInstaller.install(context, downloaded.file)
+                "Installing build ${verdict.versionCode} " +
+                    "(${downloaded.bytes} bytes, sha256 ${downloaded.sha256.take(12)}). " +
+                    "Android will ask you to confirm."
+            }
+        }
+    }
+
+/**
+ * The version code inside a downloaded APK, for the update decision.
+ *
+ * `getPackageArchiveInfo` is the only supported way to read it without installing,
+ * and on API 33+ it needs the archive path as a flag argument. Returning null is
+ * not a failure to report separately: [UpdateInstaller.verdict] turns "no version
+ * code" into "the download is not an APK", which is the honest sentence.
+ */
+private fun readVersionCode(context: android.content.Context, file: java.io.File): Long? =
+    runCatching {
+        val info = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getPackageArchiveInfo(
+                file.absolutePath,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        }
+        info?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) }
+    }.getOrNull()
 
 /**
  * End-to-end proof that an encrypted file can be *seeked* over HTTP.
