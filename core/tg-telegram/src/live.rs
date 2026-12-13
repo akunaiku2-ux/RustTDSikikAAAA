@@ -156,41 +156,46 @@ pub struct PostableChannel {
     pub title: String,
 }
 
-/// The raw `Chat` behind a dialog, when the dialog is a channel or group.
-///
-/// `Dialog` exposes its peer, and the `Peer` enum carries the chat; resolving it
-/// here keeps the match in one place and makes the "not a channel" case explicit.
-fn chat_of(_dialog: &grammers_client::peer::Dialog) -> Option<grammers_client::tl::enums::Chat> {
-    // Filled in from the source probe (see ci.yml, "Probe grammers 0.12 shapes").
-    // Returning None keeps the library compiling so the probe can actually run.
-    None
-}
-
 impl PostableChannel {
     /// Convert a raw `Chat`, returning `None` for anything that cannot be posted
     /// to (basic groups, chats the account has left, error variants).
-    fn from_chat(chat: grammers_client::tl::enums::Chat) -> Option<Self> {
-        use grammers_client::tl::enums::Chat as C;
-        match chat {
-            // `channel` and `channel_forbidden` both carry a hash; only the
-            // first can be posted to, and only when we are still a participant.
-            C::Channel(c) => Some(Self {
-                id: c.id,
-                // `Option<_>` in grammers 0.12: a hash the session has not seen
-                // yet is `None`, and posting without one is not possible.
-                access_hash: c.access_hash?,
-                title: c.title,
-            }),
-            // Megagroups are channels with `megagroup = true`; still postable.
-            C::Forbidden(f) => {
-                let _ = f;
-                None
+    /// Build from a dialog's peer, which is the shape grammers 0.12 exposes:
+    /// `Dialog.peer` is a public field, and `Peer::Channel(..)` wraps a Channel
+    /// that carries the hash this account needs. Reading the crate source is what
+    /// established this (see the CI probe step), not guesswork.
+    fn from_dialog(dialog: &grammers_client::peer::Dialog) -> Option<Self> {
+        use grammers_client::peer::Peer as P;
+        match &dialog.peer {
+            // Broadcast channels and megagroups both arrive as `Peer::Channel`.
+            P::Channel(channel) => {
+                let r = dialog.peer_ref();
+                Some(Self {
+                    // `PeerId::bot_api_id()` is the bare positive id we need;
+                    // the `-100` prefix is a Bot-API convention applied by callers.
+                    id: peer_bare_id(r.id)?,
+                    access_hash: peer_auth_hash(r.auth)?,
+                    title: channel.title().to_string(),
+                })
             }
-            // Basic groups have no access hash in this enum; `ChatEmpty` is a
-            // deleted chat. Neither is a valid upload target.
+            // Groups are not post targets in this app yet; a group id and a
+            // channel id share a number space, so mixing them would be a bug.
             _ => None,
         }
     }
+}
+
+/// Bare positive id from a `PeerId`, or `None` for peers that are not channels.
+fn peer_bare_id(id: grammers_client::session::types::PeerId) -> Option<i64> {
+    // `ChannelId` is the only variant a `Peer::Channel` can hold.
+    match id {
+        grammers_client::session::types::PeerId::Channel(c) => Some(c.0),
+        _ => None,
+    }
+}
+
+/// The numeric `access_hash` behind a `PeerAuth`.
+fn peer_auth_hash(auth: grammers_client::session::types::PeerAuth) -> Option<i64> {
+    Some(auth.hash())
 }
 
 impl PostTarget {
