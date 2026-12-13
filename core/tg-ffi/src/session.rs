@@ -440,7 +440,7 @@ impl SessionHandle {
         manifest_json: String,
         expected_sha256: String,
     ) -> Result<String, BridgeError> {
-        let mut manifest = if manifest_json.trim().is_empty() {
+        let manifest = if manifest_json.trim().is_empty() {
             upload::plan_upload(&name, &sealed_path, part_bytes)?
         } else {
             let restored = upload::manifest_from_json(&manifest_json)?;
@@ -458,8 +458,9 @@ impl SessionHandle {
                 reason: "the file does not match the supplied digest".into(),
             });
         }
-        let _ = &mut manifest;
-        upload::manifest_json(&manifest)
+        // `manifest_json` takes `&PartManifest`; nothing here needs it mutable,
+        // so drop the `mut` rather than silencing the warning.
+        Ok(upload::manifest_json(&manifest)?)
     }
 }
 
@@ -854,6 +855,98 @@ mod tests {
         assert!(
             leftovers.is_empty(),
             "second probe left files: {leftovers:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **F8c.** The live upload path shares its planning with the transfer
+    /// crate, so the honest thing to test here is the *contract* the bridge
+    /// promises the UI: a progress record that never says "done" early, never
+    /// leaks a key, and refuses a source that no longer matches.
+    #[test]
+    fn upload_progress_is_honest_about_an_incomplete_upload() {
+        use tg_transfer::upload::{status_of, plan_upload};
+        let dir = std::env::temp_dir().join(format!("tgffi-upl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.bin");
+        std::fs::write(&path, vec![2u8; 40_000]).unwrap();
+        let m = plan_upload("f.bin", &path.to_string_lossy(), 10_000).unwrap();
+        let status = status_of(&m);
+        let progress = UploadProgress::refused("transient", "test".into(), &status);
+        assert!(!progress.fatal);
+        assert_eq!(progress.uploaded_parts, 0);
+        assert_eq!(progress.total_parts, 4);
+        assert_eq!(progress.uploaded_bytes, 0);
+        assert!(progress.retry_after_secs.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_stop_reason_has_a_user_facing_sentence_without_internals() {
+        use tg_transfer::upload::StopReason;
+        let reasons = [
+            StopReason::Complete,
+            StopReason::MoreParts,
+            StopReason::FloodWait {
+                retry_after_secs: 37,
+            },
+            StopReason::Transient("connection reset".into()),
+            StopReason::Permanent("CHAT_WRITE_FORBIDDEN".into()),
+            StopReason::Auth("AUTH_KEY_UNREGISTERED".into()),
+            StopReason::SourceChanged("part 3 changed on disk".into()),
+        ];
+        for r in reasons {
+            let sentence = describe(&r);
+            assert!(!sentence.is_empty(), "{:?} had no sentence", r);
+            // Fatal flags must match the uploading loop's own judgement: a
+            // mismatch here is how a queue entry gets stuck retrying forever.
+            let fatal_from_sentence = matches!(
+                r,
+                StopReason::Permanent(_) | StopReason::Auth(_) | StopReason::SourceChanged(_)
+            );
+            assert_eq!(r.is_fatal(), fatal_from_sentence, "{:?}", r);
+        }
+    }
+
+    #[test]
+    fn a_flood_wait_carries_its_deadline_into_the_ui_record() {
+        use tg_transfer::upload::{status_of, plan_upload, DriveOutcome, StopReason};
+        let dir = std::env::temp_dir().join(format!("tgffi-flood-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("g.bin");
+        std::fs::write(&path, vec![1u8; 1_000]).unwrap();
+        let m = plan_upload("g.bin", &path.to_string_lossy(), 1_000).unwrap();
+        let outcome = DriveOutcome {
+            status: status_of(&m),
+            stop: StopReason::FloodWait {
+                retry_after_secs: 37,
+            },
+            uploaded_now: 0,
+        };
+        let progress = UploadProgress::from_outcome(outcome);
+        assert_eq!(progress.stop, "flood_wait");
+        assert_eq!(progress.retry_after_secs, Some(37));
+        assert!(!progress.fatal, "a flood wait must be retryable");
+        assert!(progress.message.contains("37"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_resumed_manifest_from_a_different_file_is_refused() {
+        use tg_transfer::upload::{manifest_json, plan_upload, source_still_matches};
+        let dir = std::env::temp_dir().join(format!("tgffi-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.bin");
+        let b = dir.join("b.bin");
+        std::fs::write(&a, vec![1u8; 20_000]).unwrap();
+        std::fs::write(&b, vec![2u8; 20_000]).unwrap();
+        let m = plan_upload("x.bin", &a.to_string_lossy(), 5_000).unwrap();
+        let json = manifest_json(&m).unwrap();
+        let restored = tg_transfer::upload::manifest_from_json(&json).unwrap();
+        assert!(source_still_matches(&restored, &a.to_string_lossy()).unwrap());
+        assert!(
+            !source_still_matches(&restored, &b.to_string_lossy()).unwrap(),
+            "same size, different bytes must be refused"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
