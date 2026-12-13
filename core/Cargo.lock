@@ -1759,7 +1759,6 @@ version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
- "chacha20 0.10.2",
  "getrandom",
  "rand_core 0.10.1",
 ]
@@ -2211,7 +2210,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "proptest",
- "rand",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2229,9 +2227,9 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "chacha20poly1305",
+ "getrandom",
  "hkdf",
  "proptest",
- "rand",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2314,7 +2312,7 @@ name = "tg-stream"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "rand",
+ "getrandom",
  "serde",
  "tg-chunk",
  "tg-core-types",
@@ -2340,9 +2338,9 @@ name = "tg-telegram"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "getrandom",
  "grammers-client",
  "grammers-session",
- "rand",
  "rusqlite",
  "serde",
  "serde_json",
