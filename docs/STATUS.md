@@ -279,6 +279,28 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F8c — The live upload path
+
+`SessionHandle::upload_file` is the first code here that can send bytes to
+Telegram. It **reuses** `tg_transfer::upload` rather than re-implementing it, so
+the part boundaries, retry policy and source verification that F8a tested with a
+fake are the same code that would run against the network.
+
+| Contract | Detail |
+|---|---|
+| Manifest in, manifest out | `""` starts fresh; a previous manifest resumes |
+| Resume verified | `source_still_matches` before any byte is sent |
+| Bounded batches | `max_parts` per call, so a 3,800-part file can pause |
+| Errors keep ids | a failure returns the manifest's true status, not a reset |
+| Retryable ≠ fatal | `fatal` is explicit; a flood wait is never marked failed |
+
+Run **`49067613627`** · Rust **335** · `tg_ffi` **49** · Kotlin **23** · APK
+**24,632,618 B**.
+
+**Not proven on a device.** This has never run against a real account: login is
+still unfinished, so there is nothing to send *as*. The honest summary is **the
+upload code exists and is tested; nothing has been uploaded.**
+
 ### F8b — Whole-file decrypt (the download side)
 
 Before this phase a large file could be **uploaded** in parts and **streamed**

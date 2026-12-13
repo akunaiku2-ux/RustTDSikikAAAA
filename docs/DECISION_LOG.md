@@ -1024,3 +1024,56 @@ APK 23,651,274 B.
 **Still not done:** nothing here downloads from Telegram. The ciphertext file on
 disk is the input; fetching it is the next step and the first one that needs a
 live session.
+
+## D-043 · The live upload path: `SessionHandle::upload_file`
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F8c · **Label:** `[HASIL-CI]`
+
+**What landed.** The first code in this project that can actually send bytes to
+Telegram. `SessionHandle::upload_file(UploadRequest) -> UploadProgress` reuses
+`tg_transfer::upload` rather than re-implementing it, so the parts, retry policy
+and source-verification that F8a tested with a fake are the same code that runs
+against the network.
+
+**Why it is synchronous.** `Live` owns a tokio runtime and `block_on` is the
+correct call: the caller (Kotlin, on `Dispatchers.IO`) parks one IO thread, and
+any attempt to spawn would return a future no `uniffi` caller can await. The
+module docs for `session.rs` already argued this for every other call.
+
+**Contract details that matter:**
+
+* **The manifest is both input and output.** `manifest_json` empty starts fresh;
+  a previous manifest resumes. It is returned separately
+  (`upload_manifest_json`) rather than as a field on `UploadProgress`, because a
+  UI that renders a progress bar should not marshal a few thousand parts per
+  tick.
+* **A resume is verified against the file on disk** (`source_still_matches`)
+  before any byte is sent. A manifest for a different file would otherwise
+  assemble a download that verifies against nothing.
+* **`max_parts` is a real bound**, so a 3,800-part upload can be paused,
+  cancelled or reported between batches.
+* **Errors do not lose message ids.** A manifest-level failure returns
+  `permanent` with the status of the manifest *as it stands*, so the parts that
+  did land are still on record.
+
+**Two API bugs found by CI before they shipped:**
+
+1. **Eight positional arguments.** clippy's `too_many_arguments` was right for
+   the wrong reason: swapping `sealed_path` and `name` compiles cleanly. Now one
+   `UploadRequest` record with named fields — and `part_bytes == 0` means "the
+   documented default" rather than "zero-byte parts".
+2. **`refused()` hard-coded `fatal: true`.** A refusal is used both for "the
+   file changed, stop" and "nothing happened, try again". Claiming the second is
+   permanent puts a queue entry in `Failed` forever, and no user action would
+   recover it. `fatal` is now a parameter, and a test asserts the flag matches
+   the loop's own judgement for every `StopReason` — a mismatch is exactly how a
+   queue entry gets stuck.
+
+**Verified:** run `49067613627` (reported `49067609711`) — Rust **335**,
+`tg_ffi` **49** (was 44), Kotlin **23**, APK 24,632,618 B (+981 KB: the live path
+pulls `tg-transfer` into the bridge), natives complete.
+
+**Still unproven:** this path has never run against a real Telegram account. It
+compiles, its planning and refusal logic are tested, and its retry policy is the
+one F8a tested — but `[HASIL-PERANGKAT]` requires a login, and login is still
+the unfinished step. The honest state is: **the code that would upload exists and
+is tested; nothing has been uploaded.**
