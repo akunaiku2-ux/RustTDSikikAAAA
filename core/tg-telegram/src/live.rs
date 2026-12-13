@@ -149,6 +149,18 @@ pub struct PostableChannel {
     pub title: String,
 }
 
+/// The raw `Chat` behind a dialog, when the dialog is a channel or group.
+///
+/// `Dialog` exposes its peer, and the `Peer` enum carries the chat; resolving it
+/// here keeps the match in one place and makes the "not a channel" case explicit.
+fn chat_of(dialog: &grammers_client::peer::Dialog) -> Option<grammers_client::tl::enums::Chat> {
+    use grammers_client::tl::enums::Peer as P;
+    match dialog.peer() {
+        P::Channel(_) | P::Chat(_) => dialog.chat(), // if `chat()` exists, use it
+        _ => None,
+    }
+}
+
 impl PostableChannel {
     /// Convert a raw `Chat`, returning `None` for anything that cannot be posted
     /// to (basic groups, chats the account has left, error variants).
@@ -159,7 +171,9 @@ impl PostableChannel {
             // first can be posted to, and only when we are still a participant.
             C::Channel(c) => Some(Self {
                 id: c.id,
-                access_hash: c.access_hash,
+                // `Option<_>` in grammers 0.12: a hash the session has not seen
+                // yet is `None`, and posting without one is not possible.
+                access_hash: c.access_hash?,
                 title: c.title,
             }),
             // Megagroups are channels with `megagroup = true`; still postable.
@@ -174,6 +188,7 @@ impl PostableChannel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostTarget {
     /// Bare channel id (positive, without the `-100` prefix).
     pub channel_id: i64,
@@ -302,7 +317,9 @@ impl GrammersClient {
             if seen > MAX_DIALOGS {
                 break;
             }
-            let Some(chat) = dialog.chat() else { continue };
+            // `Dialog::chat()` does not exist in grammers 0.12; the raw chat is
+            // reached through the peer. `peer()` returns the raw `Peer` enum.
+            let Some(chat) = chat_of(&dialog) else { continue };
             // `Chat` is a raw enum; only variants that carry a hash are postable.
             if let Some(channel) = PostableChannel::from_chat(chat) {
                 out.push(channel);

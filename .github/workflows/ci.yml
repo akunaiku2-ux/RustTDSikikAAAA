@@ -131,6 +131,29 @@ jobs:
             cargo generate-lockfile 2>&1 | tee -a "${CI_LOG_DIR}/lock.log"
           fi
 
+      # Print the shapes we cannot read offline: the grammers 0.12 source is not
+      # vendored here and its GitHub mirror stops at v0.8.0. `cargo doc` knows the
+      # real signatures, so ask it instead of guessing at field names.
+      - name: Probe grammers API shapes (doc only, no network)
+        continue-on-error: true
+        working-directory: core
+        run: |
+          set -o pipefail
+          cargo doc -p grammers-client --no-deps -q 2>/dev/null || true
+          d=target/doc/grammers_client
+          {
+            echo "### grammers shapes probed at build time"
+            echo '```text'
+            grep -o 'pub struct Dialog[^{]*{[^}]*}' -r "$d/peer/struct.Dialog.html" 2>/dev/null | head -3
+            grep -o 'chat[a-z_]*' "$d/peer/struct.Dialog.html" 2>/dev/null | sort -u | head -20
+            for f in "$d/tl/enums/enum.Chat.html"; do
+              [ -f "$f" ] && grep -o 'Channel[^<"]\{0,120\}' "$f" | head -5
+            done
+            echo '--- Dialog methods ---'
+            grep -oE 'method\.[a-z_]+' "$d/peer/struct.Dialog.html" 2>/dev/null | sort -u | head -30
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: cargo clippy
         working-directory: core
         run: |
