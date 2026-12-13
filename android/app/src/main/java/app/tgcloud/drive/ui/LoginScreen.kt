@@ -381,17 +381,23 @@ fun LoginScreen(
             )
         }
 
-        Button(
-            onClick = {
-                // Never call into the bridge from the click itself; the work is
-                // suspended and may load the native library on first use.
-                val snapshot = ui
-                scope.launch { ui = advanceLogin(snapshot) }
-            },
-            enabled = actions.canSubmit && !ui.busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (ui.busy) "Working…" else actions.primaryLabel)
+        // Only when there is something to submit. The submit button used to sit
+        // outside this check, so a signed-in screen still showed a disabled
+        // "Continue" — a leftover form offering to start a second login over a
+        // working session. The field was hidden; its button was not.
+        if (ui.accountId == null) {
+            Button(
+                onClick = {
+                    // Never call into the bridge from the click itself; the work is
+                    // suspended and may load the native library on first use.
+                    val snapshot = ui
+                    scope.launch { ui = advanceLogin(snapshot) }
+                },
+                enabled = actions.canSubmit && !ui.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (ui.busy) "Working…" else actions.primaryLabel)
+            }
         }
 
         // Diagnostics + self-tests. The login flow is not wired to the network
