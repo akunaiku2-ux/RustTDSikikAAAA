@@ -91,11 +91,7 @@ impl SessionVault {
         let account_id = self.current_account_id()?;
         let frame = seal_frame(&self.key, &session_aad(&account_id), &plaintext)?;
         self.with_conn(|conn| {
-            SessionStore::new(conn)?.put(
-                &account_id,
-                &SealedSession::new(frame.clone()),
-                now_ms,
-            )
+            SessionStore::new(conn)?.put(&account_id, &SealedSession::new(frame.clone()), now_ms)
         })
     }
 
@@ -442,5 +438,4 @@ mod tests {
         );
         assert_eq!(store.count().unwrap(), 1, "exactly one row");
     }
-
 }
