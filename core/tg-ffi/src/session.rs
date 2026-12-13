@@ -495,9 +495,15 @@ impl SessionHandle {
             );
 
             // 1. Send (plain drive: no retries here, this is a verification call).
+            // `drive` records the message id **on the manifest it is given**. Passing
+            // `&mut manifest.clone()` — as this did at first — sends the parts and
+            // then throws the ids away, so the fetch-back below would look up
+            // message 0. The clone was invisible because the upload still succeeded:
+            // an `Ok` with no ids is exactly the kind of "success" this whole
+            // function exists to distrust.
             let outcome = live.runtime.block_on(upload::drive(
                 &client,
-                &mut manifest.clone(),
+                &mut manifest,
                 tg_core_types::ChannelId(request.target.channel_id),
                 &request.sealed_path,
                 request.max_parts.max(64),

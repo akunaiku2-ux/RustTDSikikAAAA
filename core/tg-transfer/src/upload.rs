@@ -438,6 +438,49 @@ mod tests {
     use std::sync::Mutex;
     use tg_core_types::MessageId;
 
+    /// The bug this guards against was found by reading, not by a test: the
+    /// verification call passed `&mut manifest.clone()` to `drive`, so the upload
+    /// succeeded and every message id was written to a temporary that was dropped
+    /// on the next line. The fetch-back then asked for message 0.
+    ///
+    /// A test cannot reach the caller's mistake directly, but it can pin the
+    /// contract that mistake violated: `drive` leaves the ids **on the manifest it
+    /// was given**. Anyone who passes a clone finds this test still green and their
+    /// ids still missing — so the test also documents where to look.
+    #[test]
+    fn drive_records_message_ids_on_the_manifest_it_is_given() {
+        let dir = std::env::temp_dir().join(format!("tgdrive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sealed.bin");
+        std::fs::write(&path, vec![7u8; 600 * 1024]).unwrap();
+
+        let mut manifest = plan("sealed.bin", &path, 512 * 1024);
+        let wire = FakeWire::new();
+        let rt = futures_lite::future::block_on(drive(
+            &wire,
+            &mut manifest,
+            ChannelId(1),
+            path.to_str().unwrap(),
+            64,
+        ));
+        assert!(rt.is_ok(), "drive failed: {rt:?}");
+
+        // Two parts (600 KiB at 512 KiB). Both must have an id *here*, on the
+        // caller's manifest, not on a copy.
+        assert_eq!(manifest.parts.len(), 2, "expected two parts");
+        for part in &manifest.parts {
+            assert!(
+                part.message.is_some(),
+                "part {} has no message id on the passed manifest — \
+                 was it handed a clone?",
+                part.index
+            );
+        }
+        // And the status derived from it agrees.
+        assert_eq!(status_of(&manifest).uploaded_parts, 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A wire client that can be told exactly how to misbehave.
     struct FakeWire {
         /// Errors to return before succeeding, in order.
