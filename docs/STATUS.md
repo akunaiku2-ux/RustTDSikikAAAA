@@ -279,6 +279,20 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F9 — Real sign-in wired to the screen, and an installable APK
+
+**Where to get it:** Actions → the newest green run → artifact
+`tg-cloud-debug-arm64`. **Install it directly** — no uninstall needed: the build
+carries `applicationIdSuffix = ".agent"` so its package is
+`app.tgcloud.drive.agent` (proven from the APK with `aapt2`), which installs
+*beside* the old app. Uninstalling the old app would delete the Telegram
+session, which is why side-by-side is the default.
+
+*Why not overwrite in place:* each GitHub runner signs with a **fresh** debug
+keystore, so the certificate changes per run (`e728e25e…` → `012aa8db…` →
+`53836035…`) and Android refuses the update. Committing a keystore would mean
+committing a signing key to a public repository. D-045.
+
 ### F9 — Real sign-in wired to the screen
 
 The login screen performs the real flow now: `checkPhone` → `ensureSession` →

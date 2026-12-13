@@ -1139,3 +1139,67 @@ never held in UI state after the response.
 `TG_API_ID`/`TG_API_HASH` secret set, this APK refuses sign-in by design. The
 first real sign-in happens when those secrets exist. Nothing in this change has
 contacted Telegram.
+
+## D-045 · Accepting the APK risk, and making the APK installable at all
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F9 · **Label:** `[HASIL-CI]`
+
+**Decision (the user's, explicitly):** ship the APK with `api_hash` compiled in.
+The artifact is readable by anyone signed into GitHub, and this repository is
+public. Measured, not assumed:
+
+| Probe | Result |
+|---|---|
+| artifact metadata, no token | **HTTP 200** |
+| artifact zip, no token | **HTTP 302** → `blob.core.windows.net` |
+| bytes reaching an anonymous client | **not proven** (host unreachable from the sandbox) |
+
+So the exposure is real but unquantified, and it is accepted for personal use.
+`api_hash` is an application identity, not the account password; the blast
+radius is this app's rate limits. **If the APK is ever shared, this decision must
+be revisited** — D-046 (typing the hash in the app) is the fix at that point.
+
+**The problem this uncovered, which mattered more.** Measuring the signing
+certificate showed it *changes on every run*:
+
+| Run | Certificate SHA-256 |
+|---|---|
+| `49079485634` | `e728e25e…49532a0` |
+| `49079917851` | `012aa8db…7b8210c` |
+| `49080998969` | `53836035…67b2c3c` |
+
+Every GitHub runner creates its own debug keystore. Android therefore refuses to
+install a new build over the previous one — "App not installed" — and the fix a
+user reaches for (uninstall, then install) **deletes the Telegram session**, i.e.
+the exact thing this phase was built to create. The APK was not updatable.
+
+**The fix is a package name, not a keystore.** A committed keystore would mean
+committing a signing key — a credential in a public repository, the same mistake
+in a worse place. Instead the debug build gets `applicationIdSuffix = ".agent"`
+applied **in CI only** (so local builds keep the plain id):
+
+```
+package: app.tgcloud.drive.agent     ← read from the APK with aapt2
+```
+
+It installs *beside* the old app. The old app is uninstalled by the user, if at
+all, once the new one is proven on the device. No session is destroyed by an
+install.
+
+**Three of my own failures on the way, all recorded because they cost runs:**
+
+1. A Python heredoc inside `run: |` was placed at **column 0**, which ends the
+   YAML block scalar. Run `49080395922` produced **zero jobs** — the workflow
+   did not parse. Replaced with `sed`; a local indentation checker now guards it.
+2. `zipalign -v` prints ~1000 lines, which pushed the certificate and the
+   summary table out of the **200-line tail** that `ci-report.md` publishes. The
+   evidence existed and was unreadable. Now: `zipalign` without `-v`, and a small
+   dedicated `verify-summary.log` so the evidence cannot be buried by its own log.
+3. A `grep` probe with no match, under `set -euo pipefail`, failed the whole
+   **report** job (run `49076204388`). A probe that finds nothing must not be
+   able to blind the monitoring.
+
+**Verified:** run `49080998969` — 6/6 green, `app: credentials apiId=set
+apiHashLength=32`, package `app.tgcloud.drive.agent` read from the APK, Rust
+**335**, Kotlin **26**, APK **24,632,626 B**.
+
+**Not verified:** installation on a phone, and sign-in. No device claim.
