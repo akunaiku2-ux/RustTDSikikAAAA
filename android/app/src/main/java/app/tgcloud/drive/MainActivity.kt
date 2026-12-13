@@ -4,6 +4,7 @@ import android.os.Bundle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,18 @@ import app.tgcloud.drive.ui.TgCloudTheme
  * Material 3 Expressive. Business logic lives in the Rust core.
  */
 class MainActivity : ComponentActivity() {
+    /**
+     * Flush the sealed session when the app stops.
+     *
+     * A login that completed is durable only once its row is written; the Rust
+     * side flushes on drop, but this makes the ordering explicit and keeps a
+     * cold start from re-requesting a code it already used.
+     */
+    override fun onStop() {
+        super.onStop()
+        lifecycleScope.launch { CoreBridge.flushSession() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

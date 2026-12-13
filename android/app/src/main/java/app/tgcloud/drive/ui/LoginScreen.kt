@@ -25,7 +25,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import app.tgcloud.drive.ApiCredentials
+import app.tgcloud.drive.KeystoreKeys
 import app.tgcloud.drive.bridge.CoreBridge
+import app.tgcloud.drive.bridge.ffi.LoginStepResult
+import app.tgcloud.drive.bridge.ffi.SessionHandle
 
 /**
  * Steps of the login flow. Kept as a plain enum so the whole screen is a pure
@@ -49,6 +53,10 @@ data class LoginUi(
     val message: String = "",
     val isError: Boolean = false,
     val busy: Boolean = false,
+    /** Telegram's own hint for the 2FA prompt, when it sent one. */
+    val passwordHint: String? = null,
+    /** Set once the flow completes; the screen then shows who signed in. */
+    val accountId: String? = null,
 )
 
 /** What the screen should do for a given step; the UI only renders it. */
@@ -73,9 +81,11 @@ data class LoginActions(
  */
 suspend fun advanceLogin(state: LoginUi): LoginUi {
     if (state.busy) return state
-    val busy = state.copy(busy = true, message = "Checking…", isError = false)
+    val busy = state.copy(busy = true, message = "Working…", isError = false)
     return when (state.step) {
         LoginStep.Phone -> {
+            // 1. Local validation first: a mistyped number must fail without a
+            //    round trip, and identically to every other screen.
             val check = withContext(Dispatchers.IO) { CoreBridge.checkPhone(state.phone) }
                 ?: return busy.copy(
                     busy = false,
@@ -83,12 +93,55 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
                     isError = true,
                 )
             if (!check.ok) return busy.copy(busy = false, message = check.reason, isError = true)
+
+            // 2. Credentials come from the build, never from the screen. With
+            //    none configured the honest answer is a refusal, not a request
+            //    Telegram would reject for reasons the user cannot see.
+            val keys = credentials()
+                ?: return busy.copy(
+                    busy = false,
+                    message = ApiCredentials.missingReason(),
+                    isError = true,
+                )
+
+            // 3. Open the session once; the login token lives inside it.
+            val handle = CoreBridge.ensureSession(keys)
+                ?: return busy.copy(
+                    busy = false,
+                    message = "Could not open the Telegram session " +
+                        "(${CoreBridge.loadError ?: "no database path"}).",
+                    isError = true,
+                )
+            if (CoreBridge.isAuthorized()) {
+                return busy.copy(
+                    step = LoginStep.Phone,
+                    busy = false,
+                    accountId = accountIdOrNull(handle),
+                    message = "Already signed in; open Diagnostics for the self-tests.",
+                    isError = false,
+                )
+            }
+
+            // 4. The real request. Every failure comes back as a result.
+            val result = CoreBridge.requestLoginCode(check.normalized, ApiCredentials.apiHash)
+                ?: return busy.copy(
+                    busy = false,
+                    message = "The login request could not run " +
+                        "(${CoreBridge.loadError ?: "session closed"}).",
+                    isError = true,
+                )
+            if (result.step == "error") {
+                return busy.copy(
+                    busy = false,
+                    message = describeLoginError(result),
+                    isError = true,
+                )
+            }
             busy.copy(
                 step = LoginStep.Code,
                 phone = check.normalized,
                 busy = false,
-                message = "Number accepted. Sending the code needs the live " +
-                    "connection (not wired yet — see docs/STATUS.md).",
+                message = "Code sent. Check Telegram (or SMS) and type it here.",
                 isError = false,
             )
         }
@@ -100,25 +153,103 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
                     isError = true,
                 )
             if (!check.ok) return busy.copy(busy = false, message = check.reason, isError = true)
-            busy.copy(
-                code = check.normalized,
-                busy = false,
-                message = "Code format is valid. Verifying it needs the live " +
-                    "connection (not wired yet).",
-                isError = false,
-            )
+
+            val result = CoreBridge.submitLoginCode(check.normalized)
+                ?: return busy.copy(
+                    busy = false,
+                    message = "The code could not be submitted " +
+                        "(${CoreBridge.loadError ?: "session closed"}).",
+                    isError = true,
+                )
+            when (result.step) {
+                "done" -> busy.copy(
+                    code = check.normalized,
+                    busy = false,
+                    accountId = result.accountId,
+                    message = "Signed in." +
+                        (result.accountId?.let { " Account $it." } ?: ""),
+                    isError = false,
+                )
+                "password_required" -> busy.copy(
+                    step = LoginStep.Password,
+                    code = check.normalized,
+                    passwordHint = result.passwordHint,
+                    busy = false,
+                    message = result.passwordHint?.let { "Two-step verification. Hint: $it" }
+                        ?: "Two-step verification is on. Enter your password.",
+                    isError = false,
+                )
+                else -> busy.copy(
+                    busy = false,
+                    message = describeLoginError(result),
+                    isError = true,
+                )
+            }
         }
         LoginStep.Password -> {
             if (state.password.isEmpty()) {
-                return busy.copy(busy = false, message = "Enter your two-factor password.", isError = true)
+                return busy.copy(
+                    busy = false,
+                    message = "Enter your two-factor password.",
+                    isError = true,
+                )
             }
-            busy.copy(
-                busy = false,
-                message = "Password entered. The 2FA check needs the live " +
-                    "connection (not wired yet).",
-                isError = false,
-            )
+            val result = CoreBridge.submitPassword(state.password)
+                ?: return busy.copy(
+                    busy = false,
+                    message = "The password could not be submitted " +
+                        "(${CoreBridge.loadError ?: "session closed"}).",
+                    isError = true,
+                )
+            when (result.step) {
+                "done" -> busy.copy(
+                    password = "", // never keep it in UI state after a success
+                    busy = false,
+                    accountId = result.accountId,
+                    message = "Signed in." +
+                        (result.accountId?.let { " Account $it." } ?: ""),
+                    isError = false,
+                )
+                "password_required" -> busy.copy(
+                    password = "",
+                    busy = false,
+                    message = "Telegram asked for the password again. " +
+                        "Check it and try once more.",
+                    isError = true,
+                )
+                else -> busy.copy(
+                    password = "",
+                    busy = false,
+                    message = describeLoginError(result),
+                    isError = true,
+                )
+            }
         }
+    }
+}
+
+/** The 32-byte Keystore seal key plus the build's API credentials, or null. */
+private fun credentials(): app.tgcloud.drive.bridge.ffi.SessionKeys? {
+    val sealKey = KeystoreKeys.keyOrNull() ?: return null
+    return ApiCredentials.sessionKeys(sealKey)
+}
+
+/** The account id string from an open session, if the core can report one. */
+private fun accountIdOrNull(handle: SessionHandle): String? = try {
+    handle.account().accountId.takeIf { it.isNotBlank() }
+} catch (t: Throwable) {
+    null
+}
+
+/** One sentence for a failed login step. Never echoes the code or password. */
+internal fun describeLoginError(result: LoginStepResult): String {
+    val when_ = result.retryAfterSecs?.let { " Try again in ${it}s." } ?: ""
+    return when (result.errorKind) {
+        "rate-limit" -> "Telegram is rate-limiting sign-in.$when_"
+        "auth" -> "Telegram rejected the session; restart the app and try again.$when_"
+        "permanent" -> "Telegram refused: ${result.message}$when_"
+        "transient" -> "Network problem (${result.message}).$when_"
+        else -> "${result.message}$when_"
     }
 }
 
@@ -144,15 +275,27 @@ fun LoginScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = when (ui.step) {
-                LoginStep.Phone -> "Sign in to Telegram"
-                LoginStep.Code -> "Enter the code Telegram sent"
-                LoginStep.Password -> "Two-factor password"
+            text = when {
+                ui.accountId != null -> "Signed in"
+                ui.step == LoginStep.Phone -> "Sign in to Telegram"
+                ui.step == LoginStep.Code -> "Enter the code Telegram sent"
+                else -> "Two-factor password"
             },
             style = MaterialTheme.typography.headlineSmall,
         )
 
-        when (ui.step) {
+        // Once signed in, the form has nothing left to collect. Hiding it stops
+        // a stray tap from starting a second login over a working session.
+        if (ui.accountId != null) {
+            Text(
+                text = "Account ${ui.accountId} is connected. Use Diagnostics " +
+                    "to run the device self-tests against the real core.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        when (if (ui.accountId != null) null else ui.step) {
+            null -> Unit
             LoginStep.Phone -> OutlinedTextField(
                 value = ui.phone,
                 onValueChange = { ui = ui.copy(phone = it, message = "", isError = false) },

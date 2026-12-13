@@ -349,6 +349,14 @@ jobs:
 
       - name: Assemble debug APK + lint + unit tests
         working-directory: android
+        # The Telegram API credentials are build inputs, never repository
+        # content: the repository is public and `api_hash` is a credential.
+        # When the secrets are absent both values are empty, and the APK is
+        # built to *refuse* sign-in with an honest message rather than ship a
+        # half-configured client (see ApiCredentials.kt).
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"

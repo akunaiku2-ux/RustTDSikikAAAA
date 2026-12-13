@@ -15,6 +15,19 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Telegram API credentials come from the environment at build time —
+        // never from the repository (it is public). CI supplies them from
+        // repository secrets; a local build without them produces an APK that
+        // refuses to contact Telegram and says why (see ApiCredentials.kt).
+        //
+        // `TG_API_ID` defaults to 0 and `TG_API_HASH` to "" so a build never
+        // fails for the *absence* of a credential — it fails honestly at
+        // runtime instead, which is testable.
+        val tgApiId = System.getenv("TG_API_ID")?.trim()?.toIntOrNull() ?: 0
+        val tgApiHash = System.getenv("TG_API_HASH")?.trim() ?: ""
+        buildConfigField("int", "TG_API_ID", tgApiId.toString())
+        buildConfigField("String", "TG_API_HASH", "\"$tgApiHash\"")
         // ARM64 ONLY (docs/ARCHITECTURE.md §10). CI apk-verify fails otherwise.
         ndk {
             abiFilters += "arm64-v8a"

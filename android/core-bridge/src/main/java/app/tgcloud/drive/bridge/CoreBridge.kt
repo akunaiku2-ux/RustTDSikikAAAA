@@ -4,6 +4,7 @@ import android.content.Context
 import app.tgcloud.drive.bridge.ffi.ClassificationDto
 import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.bridge.ffi.InputCheck
+import app.tgcloud.drive.bridge.ffi.LoginStepResult
 import app.tgcloud.drive.bridge.ffi.RangePlanDto
 import app.tgcloud.drive.bridge.ffi.SessionHandle
 import app.tgcloud.drive.bridge.ffi.SessionKeys
@@ -213,6 +214,128 @@ object CoreBridge {
                 null
             }
         }
+
+    /**
+     * The open session, kept between calls.
+     *
+     * Login is a sequence (request code → submit code → maybe password) and all
+     * three steps must run on the **same** `SessionHandle`, because the login
+     * token lives inside it. Re-opening per step would work only by accident
+     * (all handles share one database row) and would throw away the pending
+     * token; keeping one handle is both correct and cheaper.
+     */
+    @Volatile
+    private var loginSession: SessionHandle? = null
+
+    /** True when a session handle is open in this process. */
+    fun hasOpenSession(): Boolean = loginSession != null
+
+    /**
+     * Open the session once, importing the Telegram account id into the
+     * sealing account key.
+     *
+     * The row is keyed by the account id returned from `open_session_at` when
+     * one exists, so a second account on the same phone does not overwrite the
+     * first. Returns null when the core, the database path, or the credentials
+     * are missing — the caller shows why.
+     */
+    suspend fun ensureSession(keys: SessionKeys): SessionHandle? = withContext(Dispatchers.IO) {
+        loginSession?.let { return@withContext it }
+        if (!ensureLoaded()) return@withContext null
+        val path = databasePath ?: return@withContext null
+        try {
+            // `open_session_at` returns the account id when the sealed row
+            // already belongs to an account; `accountKey` is the fallback for a
+            // first, never-signed-in install.
+            val handle = app.tgcloud.drive.bridge.ffi.`openSessionAt`(path, keys, accountKey)
+            loginSession = handle
+            handle
+        } catch (t: Throwable) {
+            recordFailure("ensureSession", t)
+            null
+        }
+    }
+
+    /**
+     * Step 1: ask Telegram to send a login code.
+     *
+     * Returns the Rust-provided result, or null when the core is unavailable.
+     * Every failure is a *result* (`step == "error"`), not an exception: a flood
+     * wait is information the user needs, not a crash.
+     */
+    suspend fun requestLoginCode(phone: String, apiHash: String): LoginStepResult? =
+        withContext(Dispatchers.IO) {
+            val handle = loginSession ?: return@withContext null
+            try {
+                handle.`requestLoginCode`(phone, apiHash)
+            } catch (t: Throwable) {
+                recordFailure("requestLoginCode", t)
+                null
+            }
+        }
+
+    /** Step 2: submit the code Telegram sent. */
+    suspend fun submitLoginCode(code: String): LoginStepResult? = withContext(Dispatchers.IO) {
+        val handle = loginSession ?: return@withContext null
+        try {
+            handle.`submitLoginCode`(code)
+        } catch (t: Throwable) {
+            recordFailure("submitLoginCode", t)
+            null
+        }
+    }
+
+    /** Step 3: submit the two-factor password, when Telegram asks for it. */
+    suspend fun submitPassword(password: String): LoginStepResult? = withContext(Dispatchers.IO) {
+        val handle = loginSession ?: return@withContext null
+        try {
+            handle.`submitPassword`(password)
+        } catch (t: Throwable) {
+            recordFailure("submitPassword", t)
+            null
+        }
+    }
+
+    /** True when the session already holds an authorisation. */
+    suspend fun isAuthorized(): Boolean = withContext(Dispatchers.IO) {
+        val handle = loginSession ?: return@withContext false
+        try {
+            handle.`isAuthorized`()
+        } catch (t: Throwable) {
+            recordFailure("isAuthorized", t)
+            false
+        }
+    }
+
+    /** Flush pending session writes to disk (call when the app backgrounds). */
+    suspend fun flushSession() {
+        withContext(Dispatchers.IO) {
+            val handle = loginSession ?: return@withContext
+            try {
+                handle.`flushSession`()
+            } catch (t: Throwable) {
+                recordFailure("flushSession", t)
+            }
+        }
+    }
+
+    /**
+     * Stop the network and release the runtime.
+     *
+     * Idempotent on the Rust side. Dropping the handle here means a later
+     * [ensureSession] builds a fresh one instead of using a dead runtime.
+     */
+    suspend fun closeSession() {
+        withContext(Dispatchers.IO) {
+            val handle = loginSession ?: return@withContext
+            loginSession = null
+            try {
+                handle.`shutdown`()
+            } catch (t: Throwable) {
+                recordFailure("closeSession", t)
+            }
+        }
+    }
 
     /**
      * Export a recovery bundle for one sealed file.
