@@ -279,6 +279,28 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### Live sign-in works on a real account `[PERANGKAT]`
+
+```
+Signed in — Account 6137268747 is connected.
+Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) · native: loaded
+```
+
+A real account, a real login, a sealed session on disk. This is the first device
+evidence of the live path (D-044).
+
+**Fixed in the same run** (run `49084522016`):
+
+| Defect | Fix |
+|---|---|
+| cleanup label called a live session "debris" | wording now says removing one signs that account out |
+| one tap deleted a session | two taps; the second label is `Confirm: delete N session(s)` |
+| every cold start demanded a login again | `LoginScreen` restores the stored session on launch |
+
+**Known design flaw, not fixed:** the stored row's id is `local-default`, not the
+Telegram account id — `open_session_at` takes the id before login, when it is not
+known yet. A second account would collide. Fixing it needs a migration (D-047).
+
 ### D-040 confirmed — and it deleted a real session
 
 Device evidence, two screenshots, ordered by the clock:

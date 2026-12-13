@@ -1260,3 +1260,73 @@ the loopback server binds an ephemeral port per session.
 
 **Not yet done:** items 1–3. The user must sign in again to have a session at
 all; the row is gone.
+
+## D-047 · Live sign-in is real — and the app forgets it on every launch
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**First: live sign-in works on a real account.** `[PERANGKAT]`
+
+```
+Signed in
+Account 6137268747 is connected.
+```
+
+That is a real Telegram account id returned by the client after a real login,
+with `api_id`/`api_hash` supplied as build inputs (D-044). Everything this phase
+was wired for is now demonstrated end to end on the device, not in a test.
+
+The diagnostics screen run immediately after confirms the core side:
+
+```
+Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) · native: loaded
+```
+
+**Three defects, in order of how much they cost the user.**
+
+### 1. The cleanup button still called a live session "debris" (D-046 continued)
+
+`Stored session rows: local-default` + *"A row from the old self-test bug is not
+a real login and can be removed."* — shown while a real account was signed in
+and its session was live in that very table. The label was written when only
+debris could be there. **Fixed**: the wording now says these are stored Telegram
+sessions whose removal signs the account out, and `local-default` is the only id
+that can be debris.
+
+### 2. One tap deleted a session. Now two, and the second names it
+
+```kotlin
+if (!confirmRemove) { accountsNote = "Tap again to delete: ${ids} — each is a stored login."; return@Button }
+```
+The button label changes to `Confirm: delete N session(s)`. A destructive action
+that cannot show what it is about to destroy must not be one tap.
+
+### 3. The app never restored a session, so every cold start demanded a password
+
+`isAuthorized()` returns `false` unless a handle is already in memory, and
+nothing called `ensureSession` at launch — only the "Continue" button did. The
+sealed session was on disk and unused. **Fixed**: `LoginScreen` now runs a
+`LaunchedEffect` that lists stored ids, opens the row this build wrote, checks
+`isAuthorized()`, and shows `Signed in` without asking for anything.
+
+### The design flaw this exposes, not yet fixed
+
+**The session's account id is `local-default`, not `6137268747`.** `open_session_at`
+takes the account id from the caller *before* login, when it cannot know it, so
+the row is stored under a placeholder. Consequences:
+
+- the id in the UI (returned by the client) and the key in `tg_sessions` differ;
+- a second account would collide with the first;
+- a "remove this row" list shows a placeholder instead of a number.
+
+A correct design renames the row to the real account id after success
+(`submit_login_code`/`submit_password` already receive the `user`), or keys the
+row by a random local UUID and records the Telegram id separately. **Neither is
+done here**; changing the storage key of a live session needs a migration and a
+test that the session still opens afterwards.
+
+**Verified:** run `49084522016` — 6/6 green, Rust **335**, Kotlin **27**, package
+`app.tgcloud.drive.agent`, APK 24,632,626 B.
+
+**Not verified:** relaunching the app and seeing `Signed in` without a login —
+that needs the phone. The code path is tested only in the sense that it compiles
+and the build is green.
