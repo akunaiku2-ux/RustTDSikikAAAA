@@ -319,7 +319,9 @@ impl GrammersClient {
             }
             // `Dialog::chat()` does not exist in grammers 0.12; the raw chat is
             // reached through the peer. `peer()` returns the raw `Peer` enum.
-            let Some(chat) = chat_of(&dialog) else { continue };
+            let Some(chat) = chat_of(&dialog) else {
+                continue;
+            };
             // `Chat` is a raw enum; only variants that carry a hash are postable.
             if let Some(channel) = PostableChannel::from_chat(chat) {
                 out.push(channel);
