@@ -13,6 +13,9 @@ crate-type = ["cdylib", "rlib"]
 tg-core-types = { path = "../tg-core-types", version = "0.1.0" }
 tg-chunk = { path = "../tg-chunk", version = "0.1.0" }
 tg-telegram = { path = "../tg-telegram", version = "0.1.0" }
+# The live upload path drives the same resumable uploader the transfer crate
+# tests with a fake; the seal/plan logic must not be duplicated in the bridge.
+tg-transfer = { path = "../tg-transfer", version = "0.1.0" }
 tg-botpool = { path = "../tg-botpool", version = "0.1.0" }
 tg-store = { path = "../tg-store", version = "0.1.0" }
 tg-crypto = { path = "../tg-crypto", version = "0.1.0" }

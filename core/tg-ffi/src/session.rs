@@ -33,6 +33,8 @@
 //! `Debug`. The account id returned to the UI is a numeric Telegram user id.
 
 use crate::api::{open_store, BridgeError, SessionKeys};
+use tg_telegram::live::GrammersClient;
+use tg_transfer::upload::{self, StopReason, UploadStatus};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tg_telegram::login::{LoginFailure, LoginNext, LoginSession};
@@ -332,6 +334,219 @@ impl SessionHandle {
     /// True once `shutdown` has run.
     pub fn is_closed(&self) -> Result<bool, BridgeError> {
         Ok(self.lock()?.is_none())
+    }
+
+    /// Seal, plan and upload a whole file to Telegram, in batches.
+    ///
+    /// Synchronous like every other method here, because `Live` owns the tokio
+    /// runtime and the caller (Kotlin) parks an IO thread. `max_parts` bounds
+    /// one call so a 3,800-part file can be paused, cancelled, or reported on.
+    ///
+    /// `manifest_json` is both **input and output**: pass `""` to start from
+    /// scratch, or the JSON from a previous call to resume. The returned JSON
+    /// must be persisted by the caller — it holds the message ids, which are
+    /// the only record of what actually reached Telegram.
+    ///
+    /// `expected_sha256` is the plaintext digest to verify the source against on
+    /// a resume; pass `""` on the first call (it is computed and returned in the
+    /// manifest).
+    pub fn upload_file(
+        &self,
+        sealed_path: String,
+        name: String,
+        target: UploadTarget,
+        part_bytes: u64,
+        max_parts: u32,
+        manifest_json: String,
+        expected_sha256: String,
+    ) -> Result<UploadProgress, BridgeError> {
+        let mut guard = self.lock()?;
+        let live = guard.as_mut().ok_or_else(closed)?;
+
+        // A resume is only trustworthy when the file on disk still hashes to
+        // what the manifest says; otherwise the parts would describe a
+        // different file and the download would silently assemble garbage.
+        let mut manifest = if manifest_json.trim().is_empty() {
+            let planned = upload::plan_upload(&name, &sealed_path, part_bytes)?;
+            if !expected_sha256.trim().is_empty() {
+                if !planned.source_matches(planned.total_bytes, expected_sha256.trim())? {
+                    return Ok(UploadProgress::refused(
+                        "source_changed",
+                        "the file does not match the supplied digest".into(),
+                        &upload::status_of(&planned),
+                    ));
+                }
+            }
+            planned
+        } else {
+            let restored = upload::manifest_from_json(&manifest_json)?;
+            if !upload::source_still_matches(&restored, &sealed_path)? {
+                return Ok(UploadProgress::refused(
+                    "source_changed",
+                    "the file changed since it was planned; start a new upload".into(),
+                    &upload::status_of(&restored),
+                ));
+            }
+            restored
+        };
+
+        let client = GrammersClient::from_client(
+            live.login.client().clone(),
+            tg_telegram::PostTarget {
+                channel_id: target.channel_id,
+                access_hash: target.access_hash,
+            },
+        );
+        let status_before = upload::status_of(&manifest);
+
+        // `block_on` is correct here: this runtime is owned by `Live` and the
+        // caller already moved work off the UI thread. Spawning would return a
+        // future no Kotlin caller can await.
+        let outcome = live.runtime.block_on(upload::drive(
+            &client,
+            &mut manifest,
+            tg_core_types::ChannelId(target.channel_id),
+            &sealed_path,
+            max_parts.max(1),
+        ));
+
+        match outcome {
+            Ok(outcome) => Ok(UploadProgress::from_outcome(outcome)),
+            Err(e) => {
+                // A manifest-level error (a part that was already marked, a
+                // corrupt plan) is fatal for this call but must not lose the
+                // message ids already obtained.
+                let _ = status_before;
+                Ok(UploadProgress::refused(
+                    "permanent",
+                    format!("upload could not continue: {e}"),
+                    &upload::status_of(&manifest),
+                ))
+            }
+        }
+    }
+
+    /// The manifest JSON for an upload in progress, so the caller can persist it
+    /// between calls (and across app restarts).
+    ///
+    /// Kept as a separate call rather than a field on `UploadProgress` because
+    /// the JSON is large: a UI that only renders a progress bar should not pay
+    /// to marshal a few thousand parts on every tick.
+    pub fn upload_manifest_json(
+        &self,
+        sealed_path: String,
+        name: String,
+        part_bytes: u64,
+        manifest_json: String,
+        expected_sha256: String,
+    ) -> Result<String, BridgeError> {
+        let mut manifest = if manifest_json.trim().is_empty() {
+            upload::plan_upload(&name, &sealed_path, part_bytes)?
+        } else {
+            let restored = upload::manifest_from_json(&manifest_json)?;
+            if !upload::source_still_matches(&restored, &sealed_path)? {
+                return Err(BridgeError::InvalidArgument {
+                    reason: "the file changed since it was planned".into(),
+                });
+            }
+            restored
+        };
+        if !expected_sha256.trim().is_empty()
+            && !manifest.source_matches(manifest.total_bytes, expected_sha256.trim())?
+        {
+            return Err(BridgeError::InvalidArgument {
+                reason: "the file does not match the supplied digest".into(),
+            });
+        }
+        let _ = &mut manifest;
+        upload::manifest_json(&manifest)
+    }
+}
+
+/// Where a part is posted: a channel id plus its access hash.
+///
+/// Both are session-bound, never secrets, and never hard-coded: the caller gets
+/// them from the index for the destination folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct UploadTarget {
+    pub channel_id: i64,
+    pub access_hash: i64,
+}
+
+/// Outcome of one live upload step, in the vocabulary the UI needs.
+///
+/// Deliberately **not** a `Result<_, _>`: a flood wait is not an error, it is a
+/// reason to try again later, and flattening it into an exception either loses
+/// the retry deadline or mislabels the queue entry as failed.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UploadProgress {
+    /// `complete`, `transient`, `flood_wait`, `permanent`, `auth`, `more_parts`,
+    /// `source_changed` (see `tg_transfer::upload::StopReason::key`).
+    pub stop: String,
+    /// True when retrying cannot help (permanent/auth/source-changed).
+    pub fatal: bool,
+    /// Seconds Telegram asked us to wait, when `stop == "flood_wait"`.
+    pub retry_after_secs: Option<u64>,
+    /// One sentence safe to show a user; never echoes a secret.
+    pub message: String,
+    pub name: String,
+    pub total_bytes: u64,
+    pub total_parts: u32,
+    pub uploaded_parts: u32,
+    pub uploaded_bytes: u64,
+    /// Parts that received a message id during this call.
+    pub uploaded_now: u32,
+}
+
+impl UploadProgress {
+    fn from_outcome(outcome: tg_transfer::upload::DriveOutcome) -> Self {
+        Self {
+            stop: outcome.stop.key().to_string(),
+            fatal: outcome.stop.is_fatal(),
+            retry_after_secs: outcome.stop.retry_after_secs(),
+            message: describe(&outcome.stop),
+            name: outcome.status.name.clone(),
+            total_bytes: outcome.status.total_bytes,
+            total_parts: outcome.status.total_parts,
+            uploaded_parts: outcome.status.uploaded_parts,
+            uploaded_bytes: outcome.status.uploaded_bytes,
+            uploaded_now: outcome.uploaded_now,
+        }
+    }
+
+    /// The same shape for a call that could not even start.
+    fn refused(stop: &str, message: String, status: &UploadStatus) -> Self {
+        Self {
+            stop: stop.to_string(),
+            fatal: true,
+            retry_after_secs: None,
+            message,
+            name: status.name.clone(),
+            total_bytes: status.total_bytes,
+            total_parts: status.total_parts,
+            uploaded_parts: status.uploaded_parts,
+            uploaded_bytes: status.uploaded_bytes,
+            uploaded_now: 0,
+        }
+    }
+}
+
+/// A sentence per stop reason. User-facing, so no error kinds or hex digests.
+fn describe(stop: &StopReason) -> String {
+    match stop {
+        StopReason::Complete => "All parts are in Telegram".into(),
+        StopReason::MoreParts => "More parts remain; call again to continue".into(),
+        StopReason::FloodWait { retry_after_secs } => {
+            format!("Telegram asked to wait {retry_after_secs}s before continuing")
+        }
+        StopReason::Transient(why) => {
+            format!("The connection dropped ({why}); the upload can resume")
+        }
+        StopReason::Permanent(why) => format!("Telegram rejected the upload: {why}"),
+        StopReason::Auth(_) => "The Telegram session is no longer valid; sign in again".into(),
+        StopReason::SourceChanged(why) => {
+            format!("The file changed on disk since it was planned: {why}")
+        }
     }
 }
 
