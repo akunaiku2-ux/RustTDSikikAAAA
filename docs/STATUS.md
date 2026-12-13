@@ -279,6 +279,23 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### The real account id, confirmed on the device `[PERANGKAT]`
+
+```
+Stored session rows: 6137268747      (was: local-default)
+```
+
+All five self-tests still pass after the re-seal — a re-seal that corrupted the
+session would otherwise stay hidden until the next login.
+
+**Gap closed:** the launch path used to adopt a stored id only when exactly one
+non-placeholder id existed. A device holding both `local-default` **and** a real
+id (the state between D-046 and D-048) fell through it and opened the debris.
+The choice is now a pure function, `SessionChoice` — `Fresh` / `Open(id)` /
+`Refuse(reason)` — with six tests, so it refuses rather than guesses.
+
+Run `49088798389` · 6/6 · Rust **340** · Kotlin **33** (+6).
+
 ### The session now takes the real account id
 
 A session used to be stored as `local-default` because the id is chosen *before*

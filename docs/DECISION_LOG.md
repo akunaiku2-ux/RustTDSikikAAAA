@@ -1391,3 +1391,46 @@ package `app.tgcloud.drive.agent`.
 
 **Not verified:** adoption on the device. The row on the phone is still
 `local-default`; it becomes the real id only on the next sign-in with this build.
+
+## D-049 · The real account id, confirmed on the device
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**D-048 is proven on hardware, not just in CI:**
+
+```
+Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) · native: loaded
+Stored session rows: 6137268747
+```
+
+The row that read `local-default` now carries the real Telegram id. All five
+self-tests still pass after the re-seal (TGCE 4 records / 200,650 B sealed /
+65,552 B for a 512 B range; recovery 65,536 B; HTTP mp4 307,200 B, port 42887
+this run; decrypt 96 records / 6,291,456 B) — which matters, because a re-seal
+that corrupted the session would be invisible until the next login.
+
+**A gap the success exposed.** The launch path adopted a stored id only when
+*exactly one* non-placeholder id existed. Two situations fell through it:
+
+| Stored | Old behaviour | Why it is wrong |
+|---|---|---|
+| `local-default` + `6137268747` | open the placeholder | restores debris, hides that a real row exists |
+| `6137268747` + `555000111` | open the placeholder | a coin flip over whose messages to show |
+
+Neither is theoretical: the first is exactly the state a device is in between
+D-046 and D-048. The decision is now a pure function, `SessionChoice`, so the
+dangerous cases are **unit-tested** instead of hoped for:
+
+```kotlin
+SessionChoice.decide(stored, placeholder) =
+  Fresh | Open(id) | Refuse(reason)
+```
+
+Six tests pin it, including that a refusal contains account ids (already public
+on the diagnostics screen) and never mentions the seal key or the blob.
+
+**Verified:** run `49088798389` — 6/6 green, Rust **340**, Kotlin **27 → 33**,
+`SessionChoiceTest` 6 cases executed.
+
+**Still not verified:** a cold restart showing `Signed in` without a login (the
+`LaunchedEffect` restore), and any live Telegram upload/download. Those are the
+next device checks.
