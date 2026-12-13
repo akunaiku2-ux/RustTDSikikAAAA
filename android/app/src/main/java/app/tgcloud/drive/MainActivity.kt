@@ -202,21 +202,41 @@ fun HomeScreen(
             }
         }
 
-        // D-040 cleanup. An old build's diagnostics probe stored a session row
-        // for an account that never logged in; this lists the ids that actually
-        // have rows and lets each one be removed. Ids only — no phone numbers.
+        // D-040 / D-046 cleanup. Ids only — never phone numbers.
+        //
+        // The wording used to say "a row from the old self-test bug is not a real
+        // login". That was true when the only rows this table could hold were
+        // debris; since D-044 wired real sign-in it is false, and a user reading
+        // it did the reasonable thing and deleted a live session. A row with a
+        // real account id IS a session, and the label now says so.
         if (accountIds.isNotEmpty()) {
             Text(
                 text = "Stored session rows: ${accountIds.joinToString(", ")}",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
-                text = "A row from the old self-test bug is not a real login and can be removed.",
+                text = "These are stored Telegram sessions. Removing one signs that " +
+                    "account out and deletes its saved login — you would have to sign " +
+                    "in again. Only the local-default row can be debris from the old " +
+                    "self-test bug.",
                 style = MaterialTheme.typography.labelSmall,
             )
+            // Two taps, and the second one names the rows. A single tap that
+            // silently deletes a live session is how D-046 happened.
+            var confirmRemove by remember { mutableStateOf(false) }
+            LaunchedEffect(accountIds) {
+                if (accountIds.isEmpty()) confirmRemove = false
+            }
             Button(
                 enabled = !accountsBusy,
                 onClick = {
+                    if (!confirmRemove) {
+                        confirmRemove = true
+                        accountsNote = "Tap again to delete: ${accountIds.joinToString(", ")}" +
+                            " — each is a stored login."
+                        return@Button
+                    }
+                    confirmRemove = false
                     accountsBusy = true
                     accountsNote = ""
                     scope.launch {
@@ -225,14 +245,20 @@ fun HomeScreen(
                         accountsNote = if (removed.isEmpty()) {
                             "Nothing removed."
                         } else {
-                            "Removed ${removed.size} row(s)."
+                            "Removed ${removed.size} row(s) — sign in again to get a session back."
                         }
                         accountsBusy = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (accountsBusy) "Removing…" else "Remove stored session rows")
+                Text(
+                    when {
+                        accountsBusy -> "Removing…"
+                        confirmRemove -> "Confirm: delete ${accountIds.size} session(s)"
+                        else -> "Remove stored session rows"
+                    }
+                )
             }
         }
         if (accountsNote.isNotEmpty()) {

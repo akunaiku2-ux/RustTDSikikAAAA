@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -268,6 +269,24 @@ fun LoginScreen(
     var ui by remember { mutableStateOf(LoginUi()) }
     val actions = actionsFor(ui)
     val scope = rememberCoroutineScope()
+
+    // Restore a stored session on launch.
+    //
+    // Without this the app always started at "sign in", even though the sealed
+    // session was sitting in the database: the user was asked to log in again on
+    // every cold start, and the only way back in was another login code. The
+    // session row is the source of truth, not in-memory state.
+    LaunchedEffect(Unit) {
+        if (ui.accountId != null) return@LaunchedEffect
+        val ids = CoreBridge.storedAccountIds()
+        if (ids.isEmpty()) return@LaunchedEffect
+        val keys = credentials() ?: return@LaunchedEffect
+        // `ensureSession` opens the row this build wrote (accountKey); any other
+        // id is reported by Diagnostics and removed deliberately, not by launch.
+        val handle = CoreBridge.ensureSession(keys) ?: return@LaunchedEffect
+        if (!CoreBridge.isAuthorized()) return@LaunchedEffect
+        ui = ui.copy(accountId = accountIdOrNull(handle) ?: ids.first(), message = "")
+    }
 
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp),
