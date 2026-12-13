@@ -340,7 +340,21 @@ pub fn file_sha256(path: String) -> Result<String, BridgeError> {
         }
         sha2::Digest::update(&mut hasher, &buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex_of(&sha2::Digest::finalize(hasher)))
+}
+
+/// Lowercase hex of a digest.
+///
+/// `format!("{:x}", digest)` stopped compiling when sha2 0.11 switched its output
+/// to `hybrid_array`, which has no `LowerHex` impl. Writing the bytes out is one
+/// line, has no version coupling, and gives the same 64 characters — the digest
+/// *format* must not depend on which crate version rendered it.
+fn hex_of(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 /// Try every supplied secret until one works.

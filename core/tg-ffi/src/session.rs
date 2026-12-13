@@ -676,7 +676,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(bytes);
-    format!("{:x}", h.finalize())
+    hex_of(&h.finalize())
+}
+
+/// Lowercase hex of a digest.
+///
+/// `format!("{:x}", digest)` stopped compiling when sha2 0.11 switched its output
+/// to `hybrid_array`, which has no `LowerHex` impl. Writing the bytes out is one
+/// line, has no version coupling, and gives the same 64 characters — the digest
+/// *format* must not depend on which crate version rendered it.
+fn hex_of(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 /// One channel the account can upload to. Ids only plus the title Telegram
