@@ -279,6 +279,23 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### D-053 — the picker works, and it exposed a resurrection bug
+
+**The channel list is real** `[PERANGKAT]` — 10 channels fetched from Telegram on
+the phone, the first network call here other than sign-in.
+
+The same session showed `2 session(s)` and rows `6137268747, local-default`:
+`SessionVault::writer()` captured the account id **once**, so after D-048 moved
+the session to the real id, every later flush wrote the placeholder row back.
+Fixed by sharing the id (`Arc<Mutex<String>>`) instead of copying it.
+
+Proof the test bites: the bug was reintroduced on purpose (`ae52464`) and CI went
+red, then the fix restored (`3503a27`) and CI went green. Run `49104510578`,
+6/6, Rust **341**, Kotlin **38**.
+
+**On the phone:** use *Remove stored session rows* (two taps, it names the rows)
+to delete the `local-default` debris — keep `6137268747`.
+
 ### F10 — The channel picker is wired
 
 Signed in → **Choose upload channel** → the list Telegram returns, as buttons.

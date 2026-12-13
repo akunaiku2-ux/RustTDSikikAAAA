@@ -1573,3 +1573,64 @@ Telegram. If `iter_dialogs` needs a larger limit, or if megagroups arrive as
 `PeerKind::Group` rather than `Channel`, the picker will show "Telegram returned
 no channels" — which is why that state names the cause instead of showing a blank
 screen.
+
+## D-053 · The writer resurrected the placeholder row
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**First: the channel list works.** 10 real channels, real names, fetched from
+Telegram on the phone. The first network call in this project other than sign-in
+succeeded, and `iter_dialogs` behaved as the crate source said it would.
+
+```
+Choose a channel
+10 channel(s) available:
+TeleDrive BK_SAM_A07 · TeleDrive · TGVault_TEST · TGVault_TEST2 · TG Cloud Vault
+Sikik_AAAAA · TeleDrive LAP_NABILA · TeleDrive BackUpXiaomek · TeleDrive XIXI
+TeleDrive FILM
+```
+
+**And then the diagnostics screen showed the damage I had caused:**
+
+```
+Rust core: ready — … · 2 session(s) · native: loaded
+Stored session rows: 6137268747, local-default
+```
+
+`local-default` came back after D-048 had removed it. Cause, read from the code:
+
+```rust
+// vault.rs, before the fix
+pub fn writer(&self, now_ms: u64) -> Arc<SnapshotWriter> {
+    let account_id = self.account_id.clone();   // CAPTURED ONCE
+    Arc::new(move |snapshot| { /* writes to that copy forever */ })
+}
+```
+
+1. `open_session_at(…, "local-default")` → `writer()` captures `"local-default"`.
+2. Sign-in returns `6137268747`; `restash` moves the row and deletes the old one.
+3. **The writer still holds `"local-default"`.**
+4. The next flush — `onStop`, or any `cache_peer` from listing dialogs — writes
+   the placeholder row **back**.
+
+So the fix was a fix for *reading*, and the writing path undid it. Worse, the
+symptom (`2 session(s)`) was only visible because the count is read from the
+database rather than from memory; a marker that copied state would have shown
+`1` and been wrong.
+
+**The fix:** `SessionVault::account_id` is `Arc<Mutex<String>>`, `writer()`
+shares that cell instead of copying it, and `restash` switches the cell after the
+new row is written. Every `store`/`load`/`delete`/`status` reads the current id.
+
+**The test that proves it, and that it bites.** `a_flush_after_adoption_writes_
+the_real_id_not_the_placeholder` obtains a writer *before* adoption, adopts, then
+flushes — exactly the device sequence. To check the test is not decorative I put
+the bug back on purpose (commit `ae52464`) and CI went red; the fix was restored
+and CI went green again (`3503a27`). Twelve hours of this project have been lost
+to tests that only agreed with the code; this one disagrees when the code is wrong.
+
+**Verified:** run `49104510578` — 6/6 green, Rust **340 → 341**, Kotlin **38**.
+
+**On the phone right now:** two rows exist. `local-default` is the debris this bug
+wrote; `6137268747` is the real session. The cleanup button is the correct tool —
+and it now names the rows and asks for a second tap (D-047), which is why this
+one can be deleted safely.
