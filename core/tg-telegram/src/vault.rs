@@ -411,7 +411,7 @@ mod tests {
         // session opened. After `restash` moved the row to the real id, every
         // later flush wrote the placeholder back, so the account showed two
         // sessions ("6137268747, local-default") and "2 session(s)".
-        let conn = Arc::new(std::sync::Mutex::new(tg_store::open_in_memory().unwrap()));
+        let conn = Arc::new(std::sync::Mutex::new(Connection::open_in_memory().unwrap()));
         let vault = SessionVault::new(
             Arc::clone(&conn),
             SealKey::from_bytes([9u8; 32]),
