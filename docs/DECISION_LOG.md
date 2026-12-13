@@ -1203,3 +1203,60 @@ apiHashLength=32`, package `app.tgcloud.drive.agent` read from the APK, Rust
 **335**, Kotlin **26**, APK **24,632,626 B**.
 
 **Not verified:** installation on a phone, and sign-in. No device claim.
+
+## D-046 · The cleanup button worked. It deleted a real session.
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**What the device showed, in time order.** Two screenshots were sent out of
+order and the first reading of them was wrong. The clock in the status bar is
+the tie-breaker:
+
+| Time | Screen | Meaning |
+|---|---|---|
+| 14:39 (`R3`) | `Rust core: ready — … · **1 session(s)**`, then `Removed 1 row(s).` | a session row existed, and the button deleted it |
+| 14:40 (`R2`) | `Rust core: ready — … · **0 session(s)**` | the count is now correct: the row is gone |
+
+So D-040's cleanup button **works** — `Removed 1 row(s)` came from
+`CoreBridge.forgetSession`, and the stored-session list was empty afterwards. It
+is confirmed on the device by this evidence. `[PERANGKAT]`
+
+**The uncomfortable part: the row it deleted was a real sign-in.** `1 session(s)`
+after signing in is exactly the count a *successful* login produces:
+`submit_password` → `flush(live)` → `SessionStore::put()` → one row in
+`tg_sessions`. The button's label says "a row from the old self-test bug … is not
+a real login" — after D-044 wired live sign-in, that sentence stopped being true.
+The user pressed it, correctly following the label, and the session was deleted.
+
+**This is the same class of bug as D-040, inverted.** D-040 was "a diagnostic
+changes the state it measures". This one is "a diagnostic *labels* a live session
+as debris". Both come from the cleanup path being written when the only rows in
+that table could be debris.
+
+**Also confirmed by the same screenshots** (they are larger than the previous
+device evidence and agree with each other):
+
+```
+TGCE: 4 record(s), 200650 B sealed, 65552 B read for a 512 B range — matches
+Recovery: 1 object(s), 65536 B recovered — matches
+HTTP video/mp4 · port 40863/42063 · 307200 B · two ranges match (seek works)
+Decrypt: 96 record(s), 6291456 B written — bytes match plaintext
+```
+
+The HTTP port differs between the two runs (40863 → 42063), which is correct:
+the loopback server binds an ephemeral port per session.
+
+**Fixes, in priority order:**
+
+1. **Never delete without asking which row.** The button must show the account
+   id(s) and require a confirmation naming them, not a single tap.
+2. **Do not call a row debris.** The explanatory sentence is replaced by what
+   the row is: a stored session. The D-040 cleanup applies to ids the current
+   build wrote; anything else is a session.
+3. **Sign in first, then clean up** — the order the user did it in was fine; the
+   label was what lied.
+4. A failed count read must not print `0` (done in run `49083196410`, Kotlin 26 →
+   **27**: `aFailedCount_neverLooksLikeZero`). This is defensive, not the cause
+   of the `0` in `R2` — that `0` was a true measurement.
+
+**Not yet done:** items 1–3. The user must sign in again to have a session at
+all; the row is gone.

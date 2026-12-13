@@ -279,6 +279,26 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### D-040 confirmed — and it deleted a real session
+
+Device evidence, two screenshots, ordered by the clock:
+
+| Time | Count | Event |
+|---|---|---|
+| 14:39 | **1 session(s)** | `Removed 1 row(s)` — the cleanup button works |
+| 14:40 | **0 session(s)** | the row is gone; the count is honest |
+
+**The cleanup button is confirmed working** (`forgetSession` → `Removed 1`), so
+D-040 is closed on the device. But the row it removed was a **real signed-in
+session**: a live sign-in writes exactly one row, and the button's label
+("not a real login") was written when that was still true. It is not true since
+D-044. **The session must be created again by signing in on the phone.**
+
+Also re-confirmed on the device: TGCE 4 records / 200,650 B sealed / 65,552 B for
+a 512 B range; recovery 65,536 B; HTTP mp4 307,200 B with two matching ranges;
+decrypt 96 records / 6,291,456 B matching. Ports differ per run (40863, 42063) —
+ephemeral, as designed.
+
 ### F9 — Real sign-in wired to the screen, and an installable APK
 
 **Where to get it:** Actions → the newest green run → artifact
