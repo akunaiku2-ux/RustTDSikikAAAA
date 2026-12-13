@@ -399,6 +399,53 @@ jobs:
           grep -n 'applicationIdSuffix' app/build.gradle.kts
           echo "| Package | \`app.tgcloud.drive.agent\` (installs beside the old app) |" >> /tmp/apk_table.md
 
+      # A *stable* signing key, so an update installs over the previous build
+      # instead of requiring an uninstall.
+      #
+      # The debug key is generated per runner, so every build had a different
+      # certificate and Android refused to install one over another ("App not
+      # installed"). The only way to update was to uninstall, and uninstalling
+      # deletes the app's data — the Telegram session — so the user was forced to
+      # sign in again on every build (measured: ff46cf78, fb61e17c, d11279f6 for
+      # three consecutive runs). The `.agent` package name made the old and new
+      # app coexist, which avoided the deletion but not the re-login.
+      #
+      # `CI_KEYSTORE_B64` is a PKCS#12 made once and stored as a repository
+      # secret. It is a *test* key, not the release key: the release workflow
+      # keeps its own. Absent the secret the step does nothing and the build falls
+      # back to the per-run debug key, so a fork still builds.
+      - name: Install the stable CI signing key
+        if: github.event_name != 'pull_request'
+        env:
+          CI_KEYSTORE_B64: ${{ secrets.CI_KEYSTORE_B64 }}
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          p12="$RUNNER_TEMP/ci-agent.p12"
+          if [ -n "${CI_KEYSTORE_B64:-}" ]; then
+            # Preferred: the key is a secret and never appears in the repository.
+            printf '%s' "$CI_KEYSTORE_B64" | base64 -d > "$p12"
+          elif [ -f ci/signing/ci-agent.p12 ]; then
+            # The same key committed to the repository (see its README for what
+            # that costs and when it must move into a secret).
+            cp ci/signing/ci-agent.p12 "$p12"
+          else
+            echo "no stable signing key configured; falling back to the per-run debug key" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Prove it is usable before the build depends on it.
+          if ! openssl pkcs12 -in "$p12" -clcerts -nokeys \
+                 -passin pass: -out "$RUNNER_TEMP/ci-agent.pem" 2>/dev/null; then
+            echo "::error::the configured signing key is not a valid PKCS#12"
+            exit 1
+          fi
+          fp=$(openssl x509 -in "$RUNNER_TEMP/ci-agent.pem" -noout -fingerprint -sha256 \
+               | sed 's/.*=//' | tr -d ':' | tr 'a-f' 'A-F')
+          echo "$fp" > ci-logs/signing-key-fingerprint.txt
+          echo "signing key fingerprint (sha256): $fp" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "| Signing key | stable CI key, sha256 ${fp:0:16}… |" >> /tmp/apk_table.md
+
       - name: Assemble debug APK + lint + unit tests
         working-directory: android
         # The Telegram API credentials are build inputs, never repository
@@ -409,6 +456,13 @@ jobs:
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          # The same p12 the step above wrote, handed to Gradle under a name that
+          # is deliberately *not* KEYSTORE_FILE: that one means "the user's
+          # release key", and these are debug builds. Sharing it would sign a
+          # release with this test key, silently, because both paths only check
+          # "is it set". Empty password: the file's secrecy is the secret.
+          CI_KEYSTORE_FILE: ${{ (secrets.CI_KEYSTORE_B64 != '' || hashFiles('ci/signing/ci-agent.p12') != '') && format('{0}/ci-agent.p12', runner.temp) || '' }}
+          CI_KEY_ALIAS: agentkey
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
@@ -542,6 +596,16 @@ jobs:
           name: tg-cloud-debug-arm64
           path: apk
 
+      # The build job records the keystore it signed with. Without it this job
+      # can only print the certificate, which is how three consecutive runs
+      # shipped three different certificates unnoticed (ff46cf78, fb61e17c,
+      # d11279f6) and the only way to install an update was to uninstall — which
+      # deletes the Telegram session.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: logs-android-debug
+          path: build-logs
+
       - name: Verify APK (arm64-only, 16 KB alignment, signature, budget)
         run: |
           set -o pipefail
@@ -592,6 +656,21 @@ jobs:
                | grep -i 'SHA-256' | head -1)
           echo "signing cert: ${fp}"
           echo "| Signing cert | ${fp#*digest: } |" >> /tmp/apk_table.md
+          # If a stable key was configured, the APK *must* carry it. A mismatch
+          # here means an update cannot be installed over the previous build.
+          expected=""
+          if [ -f build-logs/signing-key-fingerprint.txt ]; then
+            expected=$(tr -d ' \r\n' < build-logs/signing-key-fingerprint.txt)
+          fi
+          if [ -n "$expected" ]; then
+            actual=$(echo "${fp#*digest: }" | tr -d ' ' | tr 'a-f' 'A-F')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::APK signed with ${actual:0:16}… but the stable key is ${expected:0:16}… — installing an update would be refused"
+              exit 1
+            fi
+            echo "stable signing key: matches (${actual:0:16}…)"
+            echo "| Update installs over previous build | yes (stable key) |" >> /tmp/apk_table.md
+          fi
           {
             echo "package: ${pkg}"
             echo "apk bytes: ${size}"

@@ -69,12 +69,33 @@ android {
                 keyPassword = System.getenv("KEY_PASSWORD")
             }
         }
+
+        // A **separate** config for CI debug builds, from its own variables.
+        //
+        // It must not share `KEYSTORE_FILE`: that name means "the user's release
+        // key", and reusing it would sign release APKs with the CI test key —
+        // silently, since both paths only check "is it set". One stable CI key
+        // is what makes an update installable over the previous build; it has no
+        // business anywhere near a release.
+        val ciKeystore = System.getenv("CI_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+        create("ciDebug") {
+            if (ciKeystore != null && file(ciKeystore).exists()) {
+                storeFile = file(ciKeystore)
+                storePassword = ""
+                keyAlias = System.getenv("CI_KEY_ALIAS") ?: "agentkey"
+                keyPassword = ""
+            }
+        }
     }
 
     buildTypes {
         debug {
             if (keystoreFile != null) {
                 signingConfig = signingConfigs.getByName("release")
+            } else if (file(System.getenv("CI_KEYSTORE_FILE") ?: "").exists()) {
+                // Only when no release key was given: a release build must never
+                // be signed with the CI test key, even by accident.
+                signingConfig = signingConfigs.getByName("ciDebug")
             }
         }
         release {
