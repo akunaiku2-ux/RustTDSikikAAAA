@@ -1,0 +1,29 @@
+# Build outputs
+/target/
+**/target/
+/android/.gradle/
+/android/build/
+/android/*/build/
+/android/app/src/main/jniLibs/
+/android/local.properties
+/android/.kotlin/
+/dist/
+*.apk
+*.aab
+*.so
+*.keystore
+*.jks
+
+# Generated UniFFI Kotlin bindings (scripts/gen-kotlin-bindings.sh; CI
+# regenerates them from the built cdylib before compiling the app).
+/android/core-bridge/src/main/java/app/tgcloud/drive/bridge/ffi/
+
+# Reports (CI uploads as artifacts; never committed)
+/reports/
+ci-report.md
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

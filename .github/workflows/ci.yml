@@ -1,0 +1,625 @@
+name: ci
+
+on:
+  push:
+    branches: ["agent/**", "dev", "main", "arena/**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Every job tees its output here; the feedback job publishes it.
+  CI_LOG_DIR: ${{ github.workspace }}/ci-logs
+
+jobs:
+  bootstrap-locks:
+    name: bootstrap locks + format (agent/dev only)
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/agent/') || startsWith(github.ref, 'refs/heads/arena/') || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # tag v1
+        with:
+          toolchain: "1.92"
+          components: rustfmt
+      - name: Generate lockfile + apply rustfmt
+        working-directory: core
+        run: |
+          set -euo pipefail
+          # Always refresh: a committed lock that predates a new workspace
+          # crate silently under-specifies the build (seen with tg-spike).
+          cargo generate-lockfile
+          cargo fmt --all || true
+      - name: Commit lockfile/formatting (github-actions[bot])
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A core/
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "chore(core): bootstrap Cargo.lock + rustfmt [skip ci]"
+            git push
+          fi
+
+  rust-check:
+    name: rust fmt + clippy + test (host)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # tag v1 (2026-12-11)
+        with:
+          toolchain: "1.92"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: core -> target
+          key: ${{ hashFiles('core/Cargo.lock') }}
+
+      - name: cargo fmt
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          # Strict on main (nothing auto-commits there). On agent branches the
+          # `bootstrap-locks + format` job commits the fix, so a formatting
+          # diff must not cost a whole CI cycle: warn + annotate instead.
+          if cargo fmt --all -- --check > "${CI_LOG_DIR}/fmt.log" 2>&1; then
+            echo "formatting clean"
+          else
+            cat "${CI_LOG_DIR}/fmt.log"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "::error title=rust-check/fmt on main::Formatting drift on main is a hard failure"
+              exit 1
+            fi
+            echo "::warning title=rust-check/fmt::Formatting drift — auto-fix committed by bootstrap-locks in this run"
+          fi
+
+      - name: Lockfile must cover every workspace crate
+        working-directory: core
+        run: |
+          set -euo pipefail
+          echo "committed Cargo.lock: $(grep -c '^\[\[package\]\]' Cargo.lock) packages"
+          committed_missing=0
+          for pkg in tg-spike tg-telegram tg-transfer tg-chunk; do
+            grep -q "^name = \"$pkg\"" Cargo.lock || committed_missing=1
+          done
+          if [ "$committed_missing" = "1" ]; then
+            echo "::warning title=Cargo.lock incomplete::a workspace crate is absent from the committed lock; bootstrap-locks regenerates and commits it in this run"
+          fi
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
+            echo "::warning title=Cargo.lock stale::manifest changed without a lock update; regenerated below and committed by bootstrap-locks"
+          fi
+          cargo generate-lockfile
+          missing=0
+          for pkg in tg-spike tg-telegram tg-transfer tg-chunk; do
+            if grep -q "^name = \"$pkg\"" Cargo.lock; then
+              echo "lock covers $pkg"
+            else
+              echo "::error title=Cargo.lock incomplete::workspace crate $pkg is absent even after regeneration"
+              missing=1
+            fi
+          done
+          echo "grammers packages recorded in lock: $(grep -c 'name = \"grammers' Cargo.lock || true)"
+          exit $missing
+
+      - name: Ensure lockfile matches manifests
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          # A stale lock (a dependency was added in this very commit) must not
+          # block feedback. Regenerate locally; bootstrap-locks commits the fix
+          # for the next run. Never silently: it is logged + annotated.
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
+            echo "::warning::Cargo.lock was stale for this commit — regenerated in-job (bootstrap-locks will commit it)"
+            cargo generate-lockfile 2>&1 | tee -a "${CI_LOG_DIR}/lock.log"
+          fi
+
+      - name: cargo clippy
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee "${CI_LOG_DIR}/clippy.log"
+
+      - name: cargo test
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          cargo test --workspace 2>&1 | tee "${CI_LOG_DIR}/test.log"
+
+      # Per-crate test counts. The published report only keeps the last 200
+      # lines of each log, which hides the earlier crates; this summary is the
+      # evidence behind any "N tests" claim in docs/STATUS.md.
+      - name: Test count summary
+        if: always()
+        run: |
+          set -uo pipefail
+          LOG="${CI_LOG_DIR}/test.log"
+          OUT="${CI_LOG_DIR}/test-summary.log"
+          if [ -s "$LOG" ]; then
+            python3 "$GITHUB_WORKSPACE/ci/test_summary.py" "$LOG" | tee "$OUT"
+          else
+            echo "test.log is missing or empty at $LOG" | tee "$OUT"
+            exit 1
+          fi
+
+      - name: Upload job logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-rust-check
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Report failure context
+        if: failure()
+        run: |
+          {
+            echo "### rust-check failed"
+            echo '```'
+            for f in "${CI_LOG_DIR}"/*.log; do
+              [ -f "$f" ] || continue
+              echo "== $(basename "$f")"
+              grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -40 || true
+              echo "-- tail --"
+              tail -40 "$f"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in "${CI_LOG_DIR}"/*.log; do
+            [ -f "$f" ] || continue
+            hits=$(grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -60 || true)
+            [ -z "$hits" ] && continue
+            body=$(echo "$hits" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
+            echo "::error title=rust-check/$(basename "$f")::${body}"
+          done
+  rust-supply-chain:
+    name: cargo-deny + audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # tag v1
+        with:
+          toolchain: "1.92"
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: core -> target
+
+      - name: Install cargo-deny + cargo-audit (pinned)
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22.3,cargo-audit@0.22.2
+
+      - name: cargo deny
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          cargo deny --all-features check 2>&1 | tee "${CI_LOG_DIR}/deny.log"
+
+      - name: cargo audit
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          cargo audit 2>&1 | tee "${CI_LOG_DIR}/audit.log" || echo "::warning::cargo audit reported issues (see deny-audit log)"
+
+      - name: Upload job logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-rust-supply-chain
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Report failure context
+        if: failure()
+        run: |
+          {
+            echo "### cargo-deny/audit failed"
+            echo '```'
+            for f in "${CI_LOG_DIR}"/*.log; do
+              [ -f "$f" ] || continue
+              echo "== $(basename "$f")"
+              grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -40 || true
+              echo "-- tail --"
+              tail -40 "$f"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in "${CI_LOG_DIR}"/*.log; do
+            [ -f "$f" ] || continue
+            hits=$(grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -60 || true)
+            [ -z "$hits" ] && continue
+            body=$(echo "$hits" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
+            echo "::error title=cargo-deny/audit/$(basename "$f")::${body}"
+          done
+  android-debug:
+    name: android debug apk (arm64-v8a)
+    runs-on: ubuntu-24.04
+    needs: rust-check
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Log Android SDK / NDK on runner
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          { echo "ANDROID_HOME=${ANDROID_HOME:-unset}"; ls "${ANDROID_HOME}/ndk" || true; } 2>&1 | tee "${CI_LOG_DIR}/sdk.log"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # tag v1
+        with:
+          toolchain: "1.92"
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: core -> target
+          key: ${{ hashFiles('core/Cargo.lock') }}-android
+
+      - name: Install cargo-ndk (pinned)
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-ndk@4.1.2
+
+      - uses: gradle/actions/setup-gradle@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
+        with:
+          gradle-version: "9.7.0"
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: Build Rust core for arm64-v8a
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1; then
+            echo "::warning::Cargo.lock stale — regenerating in-job"
+            cargo generate-lockfile
+          fi
+          cargo ndk -t arm64-v8a --platform 26 -o ../android/app/src/main/jniLibs build --release -p tg-ffi 2>&1 | tee "${CI_LOG_DIR}/cargo-ndk.log"
+          ls -l ../android/app/src/main/jniLibs/arm64-v8a/ | tee -a "${CI_LOG_DIR}/cargo-ndk.log"
+
+      - name: SPIKE — grammers stack size for arm64-v8a (F2 data)
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          {
+            echo "### grammers 0.12.0 spike (aarch64-linux-android, release)"
+            echo "crate | .size(ish) | notes"
+            # Build the spike binary only (never shipped; not a dependency of tg-ffi)
+            if cargo ndk -t arm64-v8a --platform 26 build --release -p tg-spike 2>&1 | tail -30; then
+              so=$(find target/aarch64-linux-android/release/tg-spike -maxdepth 0 2>/dev/null | head -1)
+              if [ -n "$so" ]; then
+                bytes=$(stat -c %s "$so")
+                echo "tg-spike binary: ${bytes} bytes"
+                echo "tg-spike binary: ${bytes} bytes" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "::warning::spike build failed (see ci-logs/spike.log)"
+            fi
+          } 2>&1 | tee "${CI_LOG_DIR}/spike.log"
+          # also report the shipped .so for comparison
+          ls -l ../android/app/src/main/jniLibs/arm64-v8a/ | tee -a "${CI_LOG_DIR}/spike.log"
+
+      - name: Generate Kotlin bindings from the built cdylib (UniFFI library mode)
+        working-directory: core
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          ../scripts/gen-kotlin-bindings.sh 2>&1 | tee "${CI_LOG_DIR}/bindgen.log"
+          # Guard the contract: the generated package and cdylib name must match
+          # what CoreBridge.kt expects, or the app would crash at first call.
+          gen=../android/core-bridge/src/main/java/app/tgcloud/drive/bridge/ffi/tg_ffi.kt
+          grep -q '^package app.tgcloud.drive.bridge.ffi$' "$gen"
+          grep -q '"tg_ffi"' "$gen"
+
+      - name: Assemble debug APK + lint + unit tests
+        working-directory: android
+        # The Telegram API credentials are build inputs, never repository
+        # content: the repository is public and `api_hash` is a credential.
+        # When the secrets are absent both values are empty, and the APK is
+        # built to *refuse* sign-in with an honest message rather than ship a
+        # half-configured client (see ApiCredentials.kt).
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          set +e
+          gradle --no-daemon --stacktrace --console=plain \
+            :app:assembleDebug :app:lintDebug :app:testDebugUnitTest \
+            2>&1 | tee "${CI_LOG_DIR}/gradle.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # A failure must be readable from the run summary: downloading the
+            # log artifact is not always possible, and a build error nobody can
+            # read is a build error nobody fixes.
+            {
+              echo "## Kotlin/Gradle errors"
+              echo '```text'
+              # Kotlin prints the location as `e: file:///.../Foo.kt:12:34 msg`.
+              # Including the preceding lines is what turns "Unresolved
+              # reference" into a fixable report.
+              grep -nE "^e: |Unresolved reference|Cannot access" "${CI_LOG_DIR}/gradle.log" \
+                | head -20 > /tmp/errs || true
+              while IFS=: read -r line _rest; do
+                sed -n "$((line > 2 ? line - 2 : 1)),$((line + 1))p" "${CI_LOG_DIR}/gradle.log"
+                echo "---"
+              done < /tmp/errs | head -80
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
+
+      # Kotlin test count as evidence, not just "BUILD SUCCESSFUL".
+      - name: Kotlin test count summary
+        if: always()
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/ci/kotlin_test_summary.py" \
+            "$GITHUB_WORKSPACE/android/app/build/test-results/testDebugUnitTest/*.xml" \
+            | tee "${CI_LOG_DIR}/kotlin-test-summary.log"
+
+      - name: Locate APK
+        id: apk
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          echo "APK=$apk" >> "$GITHUB_ENV"
+          echo "path=$apk" >> "$GITHUB_OUTPUT"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tg-cloud-debug-arm64
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload job logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-android-debug
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload gradle HTML report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-reports
+          path: |
+            android/app/build/reports/
+            android/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Report failure context
+        if: failure()
+        run: |
+          {
+            echo "### android-debug failed"
+            echo '```'
+            for f in "${CI_LOG_DIR}"/*.log; do
+              [ -f "$f" ] || continue
+              echo "== $(basename "$f")"
+              grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -40 || true
+              echo "-- tail --"
+              tail -40 "$f"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in "${CI_LOG_DIR}"/*.log; do
+            [ -f "$f" ] || continue
+            hits=$(grep -nE "(^error|error\[|error:|FAILURE|What went wrong|Caused by|Could not|> Task .* FAILED|panicked)" "$f" | head -60 || true)
+            [ -z "$hits" ] && continue
+            body=$(echo "$hits" | tr '%' '#' | awk '{printf "%s~", $0}' | tail -c 55000)
+            echo "::error title=android-debug/$(basename "$f")::${body}"
+          done
+  apk-verify:
+    name: apk verify (abi / 16 kb / signature / size)
+    runs-on: ubuntu-24.04
+    needs: android-debug
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tg-cloud-debug-arm64
+          path: apk
+
+      - name: Verify APK (arm64-only, 16 KB alignment, signature, budget)
+        run: |
+          set -o pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          exec > >(tee "${CI_LOG_DIR}/verify.log") 2>&1
+          apk=$(find apk -name '*.apk' | head -1)
+          echo "APK: $apk"
+          size=$(stat -c %s "$apk")
+          echo "APK bytes: $size"
+          bytes=$(unzip -l "$apk" | awk '/lib\// {print $4}' | cut -d/ -f1-2 | sort -u)
+          echo "ABI dirs in APK:"; echo "$bytes"
+          if echo "$bytes" | grep -qvE '^$|^lib/arm64-v8a$'; then echo "::error::APK contains non-arm64 ABI"; exit 1; fi
+          if ! echo "$bytes" | grep -q '^lib/arm64-v8a$'; then echo "::error::APK missing lib/arm64-v8a"; exit 1; fi
+          # Every native library the app needs at runtime must be *in the APK*.
+          # A debug build that cannot load its core looks identical to a working
+          # one in every other check here (D-039: the JNA JAR, not the AAR, was
+          # resolved, so the APK shipped darwin/win32 dispatch libs and no
+          # libjnidispatch.so for Android — the phone could not load tg_ffi).
+          echo "Native libraries in APK:"; unzip -l "$apk" | awk '/lib\/.*\.so$/ {print $4}'
+          for lib in libtg_ffi.so libjnidispatch.so; do
+            if ! unzip -l "$apk" | grep -q "lib/arm64-v8a/$lib"; then
+              echo "::error::APK is missing lib/arm64-v8a/$lib — the app cannot load its Rust core on a device"
+              exit 1
+            fi
+          done
+          if unzip -l "$apk" | grep -qE 'com/sun/jna/(darwin|win32|aix)'; then
+            echo "::error::APK bundles desktop JNA dispatch libraries — JNA must be resolved as @aar"
+            exit 1
+          fi
+          BT=$(ls "${ANDROID_HOME}/build-tools" | sort -V | tail -1)
+          "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 -v 4 "$apk"
+          "${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --verbose "$apk"
+          budget=$((40 * 1024 * 1024))
+          if [ "$size" -gt "$budget" ]; then echo "::error::APK exceeds budget"; exit 1; fi
+          {
+            echo "### APK verification"
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| ABI | arm64-v8a only |"
+            echo "| zipalign -P 16 | pass |"
+            echo "| apksigner verify | pass |"
+            echo "| Size | ${size} bytes (budget ${budget}) |"
+            echo "| Native libs | libtg_ffi.so + libjnidispatch.so present |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload job logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-apk-verify
+          path: ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    name: ci report + feedback branch
+    runs-on: ubuntu-24.04
+    needs: [rust-check, rust-supply-chain, android-debug, apk-verify]
+    if: always()
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download job logs
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: logs-*
+          path: all-logs
+          merge-multiple: false
+
+      - name: Build ci-report.md
+        run: |
+          set -euo pipefail
+          {
+            echo "# CI report — run ${{ github.run_id }}"
+            echo ""
+            echo "- workflow: ${{ github.workflow }}"
+            echo "- event: ${{ github.event_name }}"
+            echo "- ref: ${{ github.ref }}"
+            echo "- commit: ${{ github.sha }}"
+            echo "- run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            echo "| Job | Result |"
+            echo "|---|---|"
+            echo "| rust-check | ${{ needs.rust-check.result }} |"
+            echo "| rust-supply-chain | ${{ needs.rust-supply-chain.result }} |"
+            echo "| android-debug | ${{ needs.android-debug.result }} |"
+            echo "| apk-verify | ${{ needs.apk-verify.result }} |"
+            echo ""
+          } > ci-report.md
+          for d in all-logs/logs-*; do
+            [ -d "$d" ] || continue
+            job=$(basename "$d" | sed 's/^logs-//')
+            for f in "$d"/*.log; do
+              [ -f "$f" ] || continue
+              {
+                echo "## ${job} :: $(basename "$f") (last 200 lines)"
+                echo '```text'
+                tail -200 "$f"
+                echo '```'
+                echo ""
+              } >> ci-report.md
+            done
+          done
+          # Redact anything that looks like a credential before publishing.
+          sed -E -i 's/([0-9]{8,10}:AA[0-9A-Za-z_-]{33})/<REDACTED-TG-TOKEN>/g; s/(api_hash[=: ]+)[0-9a-f]{32}/\1<REDACTED>/gi' ci-report.md
+          wc -l ci-report.md
+          tail -60 ci-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ci-report artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report
+          path: ci-report.md
+          retention-days: 30
+
+      - name: Push report to ci-feedback branch
+        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/agent/') || startsWith(github.ref, 'refs/heads/arena/') || github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/push.log"
+          exec > >(tee "$LOG") 2>&1
+          annotate() {
+            code=$?
+            if [ "$code" -ne 0 ]; then
+              msg=$(tail -40 "$LOG" | tr '%' '#' | tr '\n' '~' | tail -c 60000)
+              echo "::error title=ci-feedback push failed::$msg"
+            fi
+          }
+          trap annotate EXIT
+          set -e
+          REPORT="$GITHUB_WORKSPACE/ci-report.md"
+          test -f "$REPORT"
+          work="$RUNNER_TEMP/feedback"
+          rm -rf "$work"; mkdir -p "$work"; cd "$work"
+          git init -q
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth 1 origin ci-feedback 2>/dev/null; then
+            git reset -q --hard FETCH_HEAD
+            echo "updated existing ci-feedback branch"
+          else
+            echo "creating ci-feedback branch"
+          fi
+          mkdir -p reports
+          cp "$REPORT" "reports/${GITHUB_RUN_ID}.md"
+          ls -1t reports/*.md 2>/dev/null | tail -n +31 | xargs -r rm -f || true
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "ci: report for run ${GITHUB_RUN_ID} (${GITHUB_SHA})" || true
+          git push -q origin HEAD:refs/heads/ci-feedback
+          echo "pushed reports/${GITHUB_RUN_ID}.md"

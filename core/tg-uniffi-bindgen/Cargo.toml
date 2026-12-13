@@ -1,0 +1,16 @@
+[package]
+name = "uniffi-bindgen"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Pinned to the exact version used by `tg-ffi` (uniffi.workspace). A bindgen
+# version skew would produce Kotlin that fails the runtime checksum check
+# ("UniFFI API checksum mismatch") on the first call.
+uniffi = { workspace = true, features = ["cli"] }
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"

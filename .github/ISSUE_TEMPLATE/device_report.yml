@@ -1,0 +1,15 @@
+name: Device test report
+description: Results from docs/DEVICE_TEST_PLAN.md
+labels: ["device-test"]
+body:
+  - type: input
+    id: run
+    attributes: { label: CI run / release tested }
+    validations: { required: true }
+  - type: textarea
+    id: results
+    attributes: { label: Test table results (copy from DEVICE_TEST_PLAN.md) }
+    validations: { required: true }
+  - type: textarea
+    id: metrics
+    attributes: { label: Measured RAM / battery / cold start (from dumpsys) }

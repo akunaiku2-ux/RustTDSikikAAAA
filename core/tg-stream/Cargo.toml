@@ -1,0 +1,18 @@
+[package]
+name = "tg-stream"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tg-core-types = { path = "../tg-core-types", version = "0.1.0" }
+tg-chunk = { path = "../tg-chunk", version = "0.1.0" }
+tg-crypto = { path = "../tg-crypto", version = "0.1.0" }
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+base64.workspace = true
+rand.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "tg-cache"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tg-core-types = { path = "../tg-core-types", version = "0.1.0" }
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

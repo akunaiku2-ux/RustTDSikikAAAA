@@ -1,0 +1,637 @@
+package app.tgcloud.drive
+
+import android.os.Bundle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.unit.dp
+import app.tgcloud.drive.bridge.CoreBridge
+import app.tgcloud.drive.bridge.KeystoreKeys
+import app.tgcloud.drive.bridge.ffi.CoreStatus
+import app.tgcloud.drive.bridge.ffi.KeyInput
+import app.tgcloud.drive.bridge.ffi.SealOptions
+import app.tgcloud.drive.bridge.ffi.SealedInfo
+import app.tgcloud.drive.bridge.ffi.SessionKeys
+import app.tgcloud.drive.ui.LoginScreen
+import app.tgcloud.drive.ui.TgCloudTheme
+
+/**
+ * Single activity (see docs/ARCHITECTURE.md §11.2). UI is thin: Compose +
+ * Material 3 Expressive. Business logic lives in the Rust core.
+ */
+class MainActivity : ComponentActivity() {
+    /**
+     * Flush the sealed session when the app stops.
+     *
+     * A login that completed is durable only once its row is written; the Rust
+     * side flushes on drop, but this makes the ordering explicit and keeps a
+     * cold start from re-requesting a code it already used.
+     */
+    override fun onStop() {
+        super.onStop()
+        lifecycleScope.launch { CoreBridge.flushSession() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // Point the core at this app's private database before any UI reads
+        // status; the session count comes from there, not from Kotlin state.
+        CoreBridge.initialize(applicationContext)
+        setContent {
+            TgCloudTheme {
+                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                    // F5: the login screen is the entry point. Home stays
+                    // reachable for core diagnostics and the self-tests; until
+                    // the flow is wired to the live client it is one button
+                    // away, not a hidden screen.
+                    var showHome by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(false)
+                    }
+                    if (showHome) {
+                        HomeScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onBack = { showHome = false },
+                        )
+                    } else {
+                        LoginScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onOpenDiagnostics = { showHome = true },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Home screen: proves end-to-end wiring of Compose → CoreBridge → UniFFI →
+ * Rust and reports the real status of the native core.
+ *
+ * Everything shown here comes back from Rust; Compose only formats it. When
+ * the core cannot be reached the screen says so instead of pretending.
+ */
+@Composable
+fun HomeScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit = {},
+) {
+    var status by remember { mutableStateOf<CoreStatus?>(null) }
+    var probed by remember { mutableStateOf(false) }
+    var vaultText by remember { mutableStateOf("") }
+    var vaultBusy by remember { mutableStateOf(false) }
+    var cryptoText by remember { mutableStateOf("") }
+    var cryptoBusy by remember { mutableStateOf(false) }
+    var recoveryText by remember { mutableStateOf("") }
+    var recoveryBusy by remember { mutableStateOf(false) }
+    var streamText by remember { mutableStateOf("") }
+    var streamBusy by remember { mutableStateOf(false) }
+    var lastCrash by remember { mutableStateOf<String?>(null) }
+    var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var accountsBusy by remember { mutableStateOf(false) }
+    var accountsNote by remember { mutableStateOf("") }
+    var decryptText by remember { mutableStateOf("") }
+    var decryptBusy by remember { mutableStateOf(false) }
+    val activity = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        status = CoreBridge.coreStatus()
+        probed = true
+        lastCrash = CrashLog.readOrNull(activity)
+        accountIds = CoreBridge.storedAccountIds()
+    }
+
+    Column(
+        // Scrollable: with five self-test buttons plus a crash report the
+        // content is taller than a small phone's screen, and a `Column` that
+        // overflows simply hides its last child.
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineLarge
+        )
+        Text(
+            text = stringResource(R.string.bootstrap_notice),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(
+            text = coreStatusLine(status, probed),
+            style = MaterialTheme.typography.labelLarge
+        )
+        // The raw load failure, in full. On a device with a broken native
+        // dependency this single line is the whole diagnosis, and asking a user
+        // to find it with adb is unreasonable.
+        CoreBridge.loadError?.let { why ->
+            Text(
+                text = why,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        // If the app crashed before, this is where the user can read it — no
+        // adb, no logcat, and the text can be copied into a report.
+        lastCrash?.let { crash ->
+            Text(
+                text = "Previous crash captured (tap to copy, details below)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                text = crash.take(2000),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            )
+            Button(
+                onClick = {
+                    val clipboard =
+                        activity.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("TG Cloud crash", crash))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Copy crash report")
+            }
+            Button(
+                onClick = {
+                    CrashLog.clear(activity)
+                    lastCrash = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Clear crash report")
+            }
+        }
+
+        // D-040 cleanup. An old build's diagnostics probe stored a session row
+        // for an account that never logged in; this lists the ids that actually
+        // have rows and lets each one be removed. Ids only — no phone numbers.
+        if (accountIds.isNotEmpty()) {
+            Text(
+                text = "Stored session rows: ${accountIds.joinToString(", ")}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = "A row from the old self-test bug is not a real login and can be removed.",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Button(
+                enabled = !accountsBusy,
+                onClick = {
+                    accountsBusy = true
+                    accountsNote = ""
+                    scope.launch {
+                        val removed = accountIds.filter { CoreBridge.forgetSession(it) }
+                        accountIds = CoreBridge.storedAccountIds()
+                        accountsNote = if (removed.isEmpty()) {
+                            "Nothing removed."
+                        } else {
+                            "Removed ${removed.size} row(s)."
+                        }
+                        accountsBusy = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (accountsBusy) "Removing…" else "Remove stored session rows")
+            }
+        }
+        if (accountsNote.isNotEmpty()) {
+            Text(text = accountsNote, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // F6 device probe: the seal key now comes from the Android Keystore,
+        // never from a constant. If the Keystore is unusable the button says so
+        // — there is deliberately no fallback key.
+        Button(
+            enabled = !vaultBusy,
+            onClick = {
+                vaultBusy = true
+                vaultText = ""
+                scope.launch {
+                    vaultText = guardedStep("runVaultProbe") { runVaultProbe() }
+                    vaultBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (vaultBusy) "Checking vault…" else "Test encrypted session storage")
+        }
+
+        if (vaultText.isNotEmpty()) {
+            Text(text = vaultText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Round-trip a real file through TGCE using the Keystore key: seal a
+        // generated buffer, read a range back, compare. This is the smallest
+        // end-to-end proof that encryption works on *this* device.
+        Button(
+            enabled = !cryptoBusy,
+            onClick = {
+                cryptoBusy = true
+                cryptoText = ""
+                scope.launch {
+                    cryptoText = guardedStep("runCryptoSelfTest") { runCryptoSelfTest() }
+                    cryptoBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (cryptoBusy) "Encrypting…" else "Test file encryption (TGCE)")
+        }
+
+        if (cryptoText.isNotEmpty()) {
+            Text(text = cryptoText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Recovery drill, on device: seal, export a bundle, throw the original
+        // key away, recover with the bundle passphrase only.
+        Button(
+            enabled = !recoveryBusy,
+            onClick = {
+                recoveryBusy = true
+                recoveryText = ""
+                scope.launch {
+                    recoveryText = guardedStep("runRecoveryDrill") { runRecoveryDrill() }
+                    recoveryBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (recoveryBusy) "Running drill…" else "Test recovery bundle")
+        }
+
+        if (recoveryText.isNotEmpty()) {
+            Text(text = recoveryText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Seekable streaming: seal a file, serve it on 127.0.0.1 with a token,
+        // then fetch two different ranges over real HTTP and compare bytes.
+        // This is the code path an external player (VLC) will use.
+        Button(
+            enabled = !streamBusy,
+            onClick = {
+                streamBusy = true
+                streamText = ""
+                scope.launch {
+                    streamText = guardedStep("runStreamSelfTest") { runStreamSelfTest() }
+                    streamBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (streamBusy) "Streaming…" else "Test range streaming (HTTP)")
+        }
+
+        if (streamText.isNotEmpty()) {
+            Text(text = streamText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Whole-file decrypt, the counterpart of the TGCE test above. Seal a
+        // file larger than one window, decrypt it back to disk, and compare the
+        // bytes: this is the download path an external player or the share
+        // sheet will use.
+        Button(
+            enabled = !decryptBusy,
+            onClick = {
+                decryptBusy = true
+                decryptText = ""
+                scope.launch {
+                    decryptText = guardedStep("runDecryptSelfTest") { runDecryptSelfTest() }
+                    decryptBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (decryptBusy) "Decrypting…" else "Test whole-file decrypt")
+        }
+
+        if (decryptText.isNotEmpty()) {
+            Text(text = decryptText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text("Back to sign-in")
+        }
+    }
+}
+
+/**
+ * Run a self-test and turn **any** failure into a line of text.
+ *
+ * A diagnostics screen exists to *report* breakage; if a self-test can kill the
+ * process it fails at its only job. The device crash on this screen was an
+ * `UnsatisfiedLinkError` (an `Error`, not an `Exception`) escaping an
+ * unguarded call (D-039), so this catches `Throwable` deliberately.
+ */
+internal suspend fun guardedStep(what: String, block: suspend () -> String): String = try {
+    block()
+} catch (t: Throwable) {
+    "$what failed: ${t.javaClass.name}: ${t.message ?: "(no message)"}"
+}
+
+/**
+ * End-to-end proof that an encrypted file can be *seeked* over HTTP.
+ *
+ * Seals 300 KB, starts the loopback server, then issues two range requests with
+ * a plain `HttpURLConnection` (no media player, so a failure is unambiguous)
+ * and compares the returned bytes with the original. Reports how many bytes the
+ * server had to read: that number is the whole point of the format.
+ */
+internal suspend fun runStreamSelfTest(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — streaming skipped"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(300 * 1024) { ((it * 7) % 251).toByte() }
+    val sealedPath = "$dir/stream.tgce"
+    try {
+        app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "stream.mp4", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        val handle = CoreBridge.openStream(
+            sealedPath = sealedPath,
+            displayName = "stream.mp4",
+            keys = listOf(KeyInput.Vault(sealKey)),
+        ) ?: return@withContext "stream failed to start (${CoreBridge.loadError})"
+        try {
+            val info = handle.info()
+            // `httpRange` takes a length, `copyOfRange` a half-open end; keep
+            // them consistent or the test fails for its own off-by-one.
+            val first = httpRange(info.url, 100_000, 511)
+            val second = httpRange(info.url, 0, 16)
+            val a = plain.copyOfRange(100_000, 100_000 + 511)
+            val b = plain.copyOfRange(0, 16)
+            val ok = first != null && second != null &&
+                first.contentEquals(a) && second.contentEquals(b)
+            "HTTP ${info.contentType} · port ${info.port} · " +
+                "${info.plaintextBytes} B plaintext · " +
+                if (ok) "two ranges match (seek works)" else "RANGE MISMATCH"
+        } finally {
+            handle.shutdown()
+        }
+    } catch (t: Throwable) {
+        "Streaming self-test FAILED (${t.javaClass.simpleName}: ${t.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+    }
+}
+
+/** Fetch `len` bytes at `offset` from a loopback URL, or null on any failure. */
+internal fun httpRange(url: String, offset: Long, len: Int): ByteArray? = try {
+    val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+    connection.setRequestProperty("Range", "bytes=$offset-${offset + len - 1}")
+    connection.connectTimeout = 5000
+    connection.readTimeout = 5000
+    val code = connection.responseCode
+    if (code != 206) {
+        connection.disconnect()
+        null
+    } else {
+        val bytes = connection.inputStream.use { it.readBytes() }
+        connection.disconnect()
+        bytes
+    }
+} catch (t: Throwable) {
+    null
+}
+
+/**
+ * The one promise the recovery feature makes, executed for real:
+ * seal with key A → export a bundle under a passphrase → recover **without A**
+ * → compare bytes.
+ *
+ * Deliberately uses a throwaway passphrase derived from nothing the user typed,
+ * because this is a self-test, not the export flow. The exported bundle string
+ * is never written to disk here.
+ */
+internal suspend fun runRecoveryDrill(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — drill skipped"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(140_000) { ((it * 13) % 251).toByte() }
+    val sealedPath = "$dir/drill.tgce"
+    val recoveredPath = "$dir/drill.recovered"
+    val passphrase = "drill passphrase 2026"
+    try {
+        app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "drill.bin", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        val json = CoreBridge.exportRecovery(
+            sealedPath = sealedPath,
+            keys = listOf(KeyInput.Vault(sealKey)),
+            bundlePassphrase = passphrase,
+            nowMs = 1_765_400_000_000uL,
+        ) ?: return@withContext "bundle export failed (${CoreBridge.loadError})"
+
+        // Object counts come from the bundle itself, not from our optimism.
+        val summary = CoreBridge.inspectRecovery(json)
+            ?: return@withContext "bundle unreadable (${CoreBridge.loadError})"
+
+        val recovered = CoreBridge.recoverWithBundle(
+            bundleJson = json,
+            sealedPath = sealedPath,
+            bundlePassphrase = passphrase,
+            outPath = recoveredPath,
+        ) ?: return@withContext "recovery failed (${CoreBridge.loadError})"
+
+        val expected = plain.copyOfRange(0, recovered.plaintextBytes.toInt())
+        val got = java.io.File(recoveredPath).readBytes()
+        val same = got.contentEquals(expected)
+        "Recovery: ${summary.objectCount} object(s) in bundle, " +
+            "${recovered.plaintextBytes} B recovered — " +
+            if (same) "matches original" else "MISMATCH"
+    } catch (t: Throwable) {
+        "Recovery drill FAILED (${t.javaClass.simpleName}: ${t.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+        runCatching { java.io.File(recoveredPath).delete() }
+    }
+}
+
+/**
+ * Seal → unseal the session row with a Keystore-derived key.
+ *
+ * Returns a sentence, never throws: this runs on a button press and must not
+ * take the app down on a device whose Keystore is missing.
+ */
+internal suspend fun runVaultProbe(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — refusing to store a session"
+    val path = CoreBridge.databasePathOrEmpty()
+    if (path.isEmpty()) {
+        return@withContext "No database path — core not initialised"
+    }
+    val keys = SessionKeys(
+        apiId = 1,
+        apiHash = "keystore-probe", // not a credential; the call never touches the network
+        sealKey = sealKey,
+    )
+    val ok = try {
+        app.tgcloud.drive.bridge.ffi.`sealRoundTrip`(path, keys, "vault-probe")
+    } catch (t: Throwable) {
+        return@withContext "sealed session round-trip: FAILED (${t.javaClass.simpleName}: ${t.message})"
+    }
+    if (ok) "sealed session round-trip: OK (Keystore key)" else "sealed session round-trip: FAILED"
+}
+
+/**
+ * Seal a small buffer with the Keystore key, read a sub-range back, and report
+ * whether the bytes match. Uses the app cache dir so nothing lands in files.
+ */
+internal suspend fun runCryptoSelfTest(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — encryption disabled"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(200_000) { (it % 251).toByte() }
+    val sealedPath = "$dir/self-test.tgce"
+    val outPath = "$dir/self-test.range"
+    try {
+        val info: SealedInfo = app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "self-test.bin", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        val read = app.tgcloud.drive.bridge.ffi.`decryptRangeToFile`(
+            sealedPath,
+            100_000uL,
+            512uL,
+            listOf(KeyInput.Vault(sealKey)),
+            outPath,
+        )
+        val got = java.io.File(outPath).readBytes()
+        val expected = plain.copyOfRange(100_000, 100_512)
+        val same = got.contentEquals(expected)
+        "TGCE: ${info.records} record(s), ${info.totalBytes} B sealed, " +
+            "${read.cipherLen} B read for a 512 B range — " +
+            if (same) "range matches plaintext" else "RANGE MISMATCH"
+    } catch (t: Throwable) {
+        "TGCE self-test: FAILED (${t.javaClass.simpleName}: ${t.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+        runCatching { java.io.File(outPath).delete() }
+    }
+}
+
+/**
+ * Seal → decrypt a whole file and compare the bytes.
+ *
+ * Deliberately bigger than one decryption window (4 MiB) so the multi-window
+ * path is what gets exercised on the device, not a single-record shortcut. The
+ * digest passed in is the *manifest-style* whole-file hash, so a decrypt that
+ * produces the wrong bytes fails here even if it "succeeded".
+ */
+internal suspend fun runDecryptSelfTest(): String = withContext(Dispatchers.IO) {
+    val sealKey = KeystoreKeys.keyOrNull()
+        ?: return@withContext "Keystore key unavailable — decrypt skipped"
+    val dir = CoreBridge.cacheDirOrNull()
+        ?: return@withContext "No cache dir — core not initialised"
+    val plain = ByteArray(6 * 1024 * 1024) { ((it * 17) % 251).toByte() }
+    val sealedPath = "$dir/decrypt-test.tgce"
+    val outPath = "$dir/decrypt-test.out"
+    try {
+        app.tgcloud.drive.bridge.ffi.`encryptBytes`(
+            plain,
+            sealedPath,
+            listOf(KeyInput.Vault(sealKey)),
+            SealOptions(name = "decrypt-test.bin", mime = null, chunkSize = (64 * 1024).toUInt()),
+        )
+        // Import path: an empty expectation means "decrypt, do not verify".
+        // The verification is the byte comparison below, which is strictly
+        // stronger than a digest match and needs no second pass over 6 MB.
+        val written = CoreBridge.decryptFileToPath(
+            sealedPath = sealedPath,
+            outPath = outPath,
+            keys = listOf(KeyInput.Vault(sealKey)),
+            expectedSha256 = "",
+        ) ?: return@withContext "decrypt failed (${CoreBridge.loadError})"
+        val facts = CoreBridge.sealedFacts(sealedPath)
+        val got = java.io.File(outPath).readBytes()
+        val same = got.contentEquals(plain)
+        "Decrypt: ${facts?.records ?: "?"} record(s), $written B written, " +
+            "${got.size} B on disk — " +
+            if (same) "bytes match plaintext" else "MISMATCH"
+    } catch (t: Throwable) {
+        "Decrypt self-test FAILED (${t.javaClass.simpleName}: ${t.message})"
+    } finally {
+        runCatching { java.io.File(sealedPath).delete() }
+        runCatching { java.io.File(outPath).delete() }
+    }
+}
+
+/**
+ * One line describing the core. Kept as a pure function so unit tests can
+ * assert the wording without a running device (see CoreStatusTextTest).
+ *
+ * ABI mismatch between the bridge constant and Rust is called out explicitly:
+ * it means the APK was built from mismatched sources, which must never ship.
+ */
+internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
+    if (!probed) return "Rust core: probing…"
+    if (status == null) {
+        val why = CoreBridge.loadError
+        return if (why.isNullOrBlank()) {
+            "Rust core: unavailable"
+        } else {
+            "Rust core: unavailable ($why)"
+        }
+    }
+    // UniFFI maps Rust `u32` to Kotlin `UInt`; compare as Long so the check
+    // holds regardless of the mapped width.
+    val abi = if (status.bridgeVersion.toLong() == CoreBridge.BRIDGE_VERSION.toLong()) {
+        "bridge v${status.bridgeVersion}"
+    } else {
+        "BRIDGE MISMATCH: app v${CoreBridge.BRIDGE_VERSION}, core v${status.bridgeVersion}"
+    }
+    val arch = if (status.arm64) "arm64" else "non-arm64"
+    return "Rust core: ready — ${status.coreVersion} · $arch · $abi · " +
+        "${status.storedSessions} session(s) · ${CoreBridge.nativeStatusLine()}"
+}

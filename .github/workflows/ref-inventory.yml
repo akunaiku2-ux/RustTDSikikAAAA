@@ -1,0 +1,88 @@
+name: ref-inventory
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref_sha:
+        description: "Comma-separated repo@sha pairs (optional; defaults to pinned refs)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ref-inventory
+  cancel-in-progress: true
+
+jobs:
+  inventory:
+    name: reference repo inventory (metadata only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pin reference repos
+        id: pins
+        run: |
+          set -euo pipefail
+          cat > refs.txt <<'EOF'
+          tgdrive/teldrive@eb84a7763855452da991f77aa50593880b366244
+          Mahmud0808/TeleDrive@ce2692edaa9d21b44f0699c2e3e49ef3ea4e4198
+          daveragos/telegrive@ff6e448425e2beddd60833458963ae0be01b7d6c
+          AKS-Labs/CloudGallery@9a55b2f5f253420cbd09f581263020f88bd1e24c
+          caamer20/Telegram-Drive@4d2bc55ae43332f29db38e203d3fc89930a42420
+          EOF
+          if [ -n "${{ inputs.ref_sha }}" ]; then echo "${{ inputs.ref_sha }}" | tr ',' '\n' >> refs.txt; fi
+          cat refs.txt
+
+      - name: Shallow clone into runner temp (never committed) + inventory
+        run: |
+          set -euo pipefail
+          mkdir -p inventory
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            repo="${line%@*}"; sha="${line#*@}"
+            slug=$(echo "$repo" | tr '/' '_')
+            dir="$RUNNER_TEMP/ref/$slug"
+            echo "== $repo @ $sha"
+            git init -q "$dir"
+            git -C "$dir" remote add origin "https://github.com/${repo}.git"
+            git -C "$dir" fetch -q --depth 1 origin "$sha"
+            git -C "$dir" checkout -q FETCH_HEAD
+            {
+              echo "# $repo @ $sha"
+              echo
+              echo "## License files"
+              for f in LICENSE LICENSE.md LICENSE.txt COPYING COPYING.md; do
+                [ -f "$dir/$f" ] && { echo "### $f ($(wc -c < "$dir/$f") bytes, sha256 $(sha256sum "$dir/$f" | cut -d' ' -f1))"; }
+              done
+              echo
+              echo "## Languages (file counts by extension)"
+              find "$dir" -type f -not -path '*/.git/*' | sed 's/.*\.//' | sort | uniq -c | sort -rn | head -15
+              echo
+              echo "## Source LOC"
+              for ext in rs kt go dart ts tsx js py; do
+                n=$(find "$dir" -name "*.$ext" -not -path '*/.git/*' -exec cat {} + 2>/dev/null | wc -l)
+                echo "- .$ext: $n"
+              done
+              echo
+              echo "## Manifests"
+              find "$dir" -maxdepth 3 \( -name 'Cargo.toml' -o -name 'go.mod' -o -name 'pubspec.yaml' -o -name 'build.gradle*' -o -name 'package.json' \) -not -path '*/.git/*' | head -20
+              echo
+              echo "## TODO/FIXME count"
+              grep -rIl -E 'TODO|FIXME' "$dir" --include='*.rs' --include='*.kt' --include='*.go' --include='*.dart' --include='*.ts' 2>/dev/null | wc -l
+            } > "inventory/${slug}.md"
+          done < refs.txt
+          ls -l inventory
+          cat inventory/*.md > inventory/ALL.md
+
+      - name: Upload metadata (no reference source code)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ref-inventory
+          path: inventory/
+          retention-days: 30

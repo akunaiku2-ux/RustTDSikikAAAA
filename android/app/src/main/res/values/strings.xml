@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TG Cloud</string>
+    <string name="bootstrap_notice">Bootstrap build — core, transfer engine and UI are being built in phases. See docs/STATUS.md.</string>
+    <string name="core_status">Rust core: %1$s</string>
+</resources>
