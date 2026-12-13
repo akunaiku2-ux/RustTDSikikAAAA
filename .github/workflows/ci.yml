@@ -372,8 +372,15 @@ jobs:
             {
               echo "## Kotlin/Gradle errors"
               echo '```text'
-              grep -E "^e: |^error:|Unresolved reference|Cannot access|^\* What went wrong|^e: file" \
-                "${CI_LOG_DIR}/gradle.log" | head -40
+              # Kotlin prints the location as `e: file:///.../Foo.kt:12:34 msg`.
+              # Including the preceding lines is what turns "Unresolved
+              # reference" into a fixable report.
+              grep -nE "^e: |Unresolved reference|Cannot access" "${CI_LOG_DIR}/gradle.log" \
+                | head -20 > /tmp/errs || true
+              while IFS=: read -r line _rest; do
+                sed -n "$((line > 2 ? line - 2 : 1)),$((line + 1))p" "${CI_LOG_DIR}/gradle.log"
+                echo "---"
+              done < /tmp/errs | head -80
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             exit "$status"
