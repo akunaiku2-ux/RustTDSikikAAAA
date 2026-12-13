@@ -36,10 +36,17 @@ pub fn unix_now_ms() -> u64 {
 }
 
 /// Owns the connection, the seal key and the account id for one account.
+///
+/// `account_id` is shared, not owned: `writer()` hands the id to the session
+/// bridge at open time, and [`SessionVault::restash`] later moves the session to
+/// its real Telegram id. If the writer kept its own copy, every flush after the
+/// adoption would write the session back under the placeholder — which is exactly
+/// the bug D-053 records: a second row (`local-default`) reappeared next to the
+/// real one, and the account looked like two sessions.
 pub struct SessionVault {
     conn: Arc<Mutex<Connection>>,
     key: Arc<SealKey>,
-    account_id: String,
+    account_id: Arc<Mutex<String>>,
 }
 
 impl SessionVault {
@@ -50,13 +57,23 @@ impl SessionVault {
         Self {
             conn,
             key: Arc::new(key),
-            account_id: account_id.into(),
+            account_id: Arc::new(Mutex::new(account_id.into())),
         }
     }
 
+    /// The account id this vault currently writes under.
+    fn current_account_id(&self) -> CoreResult<String> {
+        self.account_id
+            .lock()
+            .map(|g| g.clone())
+            .map_err(|_| CoreError::InvalidArgument("account id mutex poisoned".into()))
+    }
+
     /// Account this vault is bound to (never a secret).
-    pub fn account_id(&self) -> &str {
-        &self.account_id
+    ///
+    /// Returns an owned `String` because the id can change under an adopt.
+    pub fn account_id(&self) -> String {
+        self.current_account_id().unwrap_or_default()
     }
 
     fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> CoreResult<T>) -> CoreResult<T> {
@@ -71,10 +88,11 @@ impl SessionVault {
     pub fn store(&self, snapshot: &SessionSnapshot, now_ms: u64) -> CoreResult<()> {
         snapshot.validate()?;
         let plaintext = snapshot.to_bytes()?;
-        let frame = seal_frame(&self.key, &session_aad(&self.account_id), &plaintext)?;
+        let account_id = self.current_account_id()?;
+        let frame = seal_frame(&self.key, &session_aad(&account_id), &plaintext)?;
         self.with_conn(|conn| {
             SessionStore::new(conn)?.put(
-                &self.account_id,
+                &account_id,
                 &SealedSession::new(frame.clone()),
                 now_ms,
             )
@@ -83,11 +101,12 @@ impl SessionVault {
 
     /// Read, unseal and validate. `Ok(None)` means "no session stored yet".
     pub fn load(&self) -> CoreResult<Option<SessionSnapshot>> {
-        let frame = self.with_conn(|conn| SessionStore::new(conn)?.get(&self.account_id))?;
+        let account_id = self.current_account_id()?;
+        let frame = self.with_conn(|conn| SessionStore::new(conn)?.get(&account_id))?;
         let Some(frame) = frame else {
             return Ok(None);
         };
-        let plaintext = open_frame(&self.key, &session_aad(&self.account_id), &frame)?;
+        let plaintext = open_frame(&self.key, &session_aad(&account_id), &frame)?;
         SessionSnapshot::from_bytes(&plaintext).map(Some)
     }
 
@@ -96,12 +115,14 @@ impl SessionVault {
     pub fn writer(&self, now_ms: u64) -> Arc<SnapshotWriter> {
         let conn = Arc::clone(&self.conn);
         let key = Arc::clone(&self.key);
-        let account_id = self.account_id.clone();
+        // Shared, not copied: after `restash` the id changes, and a captured copy
+        // would keep writing the old row back (D-053).
+        let account_id = Arc::clone(&self.account_id);
         Arc::new(move |snapshot: &SessionSnapshot| {
             let vault = SessionVault {
                 conn: Arc::clone(&conn),
                 key: Arc::clone(&key),
-                account_id: account_id.clone(),
+                account_id: Arc::clone(&account_id),
             };
             vault.store(snapshot, now_ms).map_err(|e| e.to_string())
         })
@@ -120,23 +141,8 @@ impl SessionVault {
     /// Delete this account's stored session (logout). Returns whether a row
     /// existed.
     pub fn forget(&self) -> CoreResult<bool> {
-        self.with_conn(|conn| SessionStore::new(conn)?.delete(&self.account_id))
-    }
-
-    /// Move this account's session to its real Telegram id after a sign-in.
-    ///
-    /// The vault's own account id is fixed at construction, so the caller passes
-    /// the id the session was stored under and the id it should have. Returns
-    /// `Ok(None)` when there was no row to move, so "nothing to do" and "moved"
-    /// are distinguishable without an error.
-    pub fn adopt_account_id(
-        &self,
-        from: &str,
-        to: &str,
-        now_ms: u64,
-    ) -> CoreResult<Option<String>> {
-        let moved = self.with_conn(|conn| SessionStore::new(conn)?.rename(from, to, now_ms))?;
-        Ok(moved.then(|| to.to_string()))
+        let account_id = self.current_account_id()?;
+        self.with_conn(|conn| SessionStore::new(conn)?.delete(&account_id))
     }
 
     /// Re-store an already-unsealed snapshot under a different account id.
@@ -162,13 +168,23 @@ impl SessionVault {
                 "the real account id must not be empty".into(),
             ));
         }
+        // Write under `to` first, then switch this vault over, then drop the old
+        // row. Ordering matters: if the write fails, nothing has changed; if the
+        // delete fails, the new row already exists and the old one is harmless.
         let target = SessionVault {
             conn: Arc::clone(&self.conn),
             key: Arc::clone(&self.key),
-            account_id: to.to_string(),
+            account_id: Arc::new(Mutex::new(to.to_string())),
         };
         target.store(snapshot, now_ms)?;
-        // Old row removed only after the new one exists.
+        // THE FIX (D-053): the writer handed out by `writer()` shares this cell,
+        // so every later flush writes under the real id instead of resurrecting
+        // the placeholder row.
+        *self
+            .account_id
+            .lock()
+            .map_err(|_| CoreError::InvalidArgument("account id mutex poisoned".into()))? =
+            to.to_string();
         if from != to {
             self.with_conn(|conn| SessionStore::new(conn)?.delete(from))?;
         }
@@ -177,7 +193,8 @@ impl SessionVault {
 
     /// Presence/age check without materialising or unsealing the blob.
     pub fn status(&self) -> CoreResult<crate::session_store::SessionLookup> {
-        self.with_conn(|conn| SessionStore::new(conn)?.lookup(&self.account_id))
+        let account_id = self.current_account_id()?;
+        self.with_conn(|conn| SessionStore::new(conn)?.lookup(&account_id))
     }
 }
 
@@ -392,4 +409,38 @@ mod tests {
         let b = unix_now_ms();
         assert!(b >= a);
     }
+    #[test]
+    fn a_flush_after_adoption_writes_the_real_id_not_the_placeholder() {
+        // D-053: `writer()` used to capture the vault's account id when the
+        // session opened. After `restash` moved the row to the real id, every
+        // later flush wrote the placeholder back, so the account showed two
+        // sessions ("6137268747, local-default") and "2 session(s)".
+        let conn = Arc::new(std::sync::Mutex::new(tg_store::open_in_memory().unwrap()));
+        let vault = SessionVault::new(
+            Arc::clone(&conn),
+            SealKey::from_bytes([9u8; 32]),
+            "local-default",
+        );
+        let snapshot = SessionSnapshot::from_default_session_data();
+        vault.store(&snapshot, 1_000).unwrap();
+
+        // The writer a live DbSession would receive, obtained *before* adoption.
+        let writer = vault.writer(1_000);
+
+        vault
+            .restash("local-default", "6137268747", &snapshot, 2_000)
+            .unwrap();
+
+        // A flush after adoption — what onStop does on a real device.
+        writer(&snapshot).expect("flush after adoption");
+
+        let store = SessionStore::new(&conn.lock().unwrap()).unwrap();
+        assert_eq!(
+            store.stored_account_ids().unwrap(),
+            vec!["6137268747".to_string()],
+            "the placeholder must not come back"
+        );
+        assert_eq!(store.count().unwrap(), 1, "exactly one row");
+    }
+
 }
