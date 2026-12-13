@@ -52,6 +52,22 @@ object CoreBridge {
     private var databasePath: String? = null
 
     /**
+     * Set when the session count could not be read, so the UI can say "unknown"
+     * instead of printing a `0` that looks like a measurement.
+     *
+     * D-040 was the same mistake in a different place: a marker that copies what
+     * was written rather than measuring what is there. A failed read is not zero.
+     */
+    @Volatile
+    var statusCountFailed: Boolean = false
+        private set
+
+    /** Test hook: simulate a failed count read on the JVM (no device, no core). */
+    fun markStatusCountFailedForTest(failed: Boolean) {
+        statusCountFailed = failed
+    }
+
+    /**
      * Cache directory for scratch files (encryption self-test, partial parts).
      *
      * Null until [initialize]; the UI treats null as "cannot run that test"
@@ -130,8 +146,11 @@ object CoreBridge {
         if (!ensureLoaded()) return null
         val path = databasePath ?: return app.tgcloud.drive.bridge.ffi.`coreStatus`()
         return try {
-            app.tgcloud.drive.bridge.ffi.`coreStatusAt`(path)
+            app.tgcloud.drive.bridge.ffi.`coreStatusAt`(path).also {
+                statusCountFailed = false
+            }
         } catch (t: Throwable) {
+            statusCountFailed = true
             // `BridgeException` is a sealed *value* class in the generated
             // bindings, so it cannot be caught by its own name; the declared
             // throws already excluded everything else.

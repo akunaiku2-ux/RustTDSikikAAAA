@@ -632,6 +632,14 @@ internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
         "BRIDGE MISMATCH: app v${CoreBridge.BRIDGE_VERSION}, core v${status.bridgeVersion}"
     }
     val arch = if (status.arm64) "arm64" else "non-arm64"
+    // A count that could not be read is NOT zero. Printing "0 session(s)" after
+    // a failed read is the same bug as D-040 in a different place: a marker that
+    // claims to measure something it never measured.
+    val sessions = if (CoreBridge.statusCountFailed) {
+        "session count unavailable"
+    } else {
+        "${status.storedSessions} session(s)"
+    }
     return "Rust core: ready — ${status.coreVersion} · $arch · $abi · " +
-        "${status.storedSessions} session(s) · ${CoreBridge.nativeStatusLine()}"
+        "$sessions · ${CoreBridge.nativeStatusLine()}"
 }

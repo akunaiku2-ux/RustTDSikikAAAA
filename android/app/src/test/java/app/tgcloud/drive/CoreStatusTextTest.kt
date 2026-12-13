@@ -3,6 +3,7 @@ package app.tgcloud.drive
 import app.tgcloud.drive.bridge.CoreBridge
 import app.tgcloud.drive.bridge.ffi.CoreStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,5 +59,20 @@ class CoreStatusTextTest {
     fun sessionCount_isFormattedFromRustNumbers() {
         val line = coreStatusLine(status(storedSessions = 0uL), probed = true)
         assertTrue(line, line.contains("0 session(s)"))
+    }
+
+    @Test
+    fun aFailedCount_neverLooksLikeZero() {
+        // A real "0" and "could not read" are different facts. The device showed
+        // "0 session(s)" after a sign-in and it was read as "no session stored",
+        // which is exactly the ambiguity this test forbids.
+        CoreBridge.markStatusCountFailedForTest(true)
+        try {
+            val line = coreStatusLine(status(storedSessions = 0uL), probed = true)
+            assertTrue(line, line.contains("session count unavailable"))
+            assertFalse(line, line.contains("0 session(s)"))
+        } finally {
+            CoreBridge.markStatusCountFailedForTest(false)
+        }
     }
 }
