@@ -459,6 +459,105 @@ impl SessionHandle {
         }
     }
 
+    /// Upload one sealed file, fetch it back, and compare the bytes.
+    ///
+    /// This is the only function in the bridge that proves an upload worked. An
+    /// `Ok` from `upload_file` means Telegram accepted the request; it says
+    /// nothing about whether the bytes arrived intact. So this sends, reads the
+    /// posted document back, and reports both SHA-256 digests and whether they
+    /// match — numbers the caller can check, not a boolean to trust.
+    ///
+    /// `plaintext_sha256` is the digest of the *original* file; the caller knows
+    /// it before sealing. The comparison is: does the document Telegram stored
+    /// hash to the same value as the sealed file on disk?
+    pub fn verify_upload_round_trip(
+        &self,
+        request: UploadRequest,
+        local_sealed_sha256: String,
+    ) -> Result<RoundTrip, BridgeError> {
+        self.with_live(|live| {
+            let manifest = if request.manifest_json.trim().is_empty() {
+                upload::plan_upload(
+                    &request.name,
+                    &request.sealed_path,
+                    request.part_bytes_or_default(),
+                )?
+            } else {
+                upload::manifest_from_json(&request.manifest_json)?
+            };
+
+            let client = GrammersClient::from_client(
+                live.login.client().clone(),
+                tg_telegram::PostTarget {
+                    channel_id: request.target.channel_id,
+                    access_hash: request.target.access_hash,
+                },
+            );
+
+            // 1. Send (plain drive: no retries here, this is a verification call).
+            let outcome = live.runtime.block_on(upload::drive(
+                &client,
+                &mut manifest.clone(),
+                tg_core_types::ChannelId(request.target.channel_id),
+                &request.sealed_path,
+                request.max_parts.max(64),
+            ));
+            let outcome = match outcome {
+                Ok(o) => o,
+                Err(e) => {
+                    return Ok(RoundTrip::failed(format!("upload failed: {e}"), "", "", 0))
+                }
+            };
+            let status = upload::status_of(&manifest);
+            let message_id = match manifest.parts.first().and_then(|p| p.message) {
+                Some(id) => id,
+                None => {
+                    return Ok(RoundTrip::failed(
+                        "upload produced no message id".into(),
+                        "",
+                        "",
+                        0,
+                    ))
+                }
+            };
+
+            // 2. Fetch it back.
+            let remote = match live
+                .runtime
+                .block_on(client.download_posted_document(message_id as i32))
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    return Ok(RoundTrip::failed(
+                        format!("upload succeeded but download failed: {}", e.message),
+                        local_sealed_sha256,
+                        "",
+                        0,
+                    ))
+                }
+            };
+
+            // 3. Compare. The digest is computed here, over the bytes actually
+            //    received, and compared with the file on disk.
+            let remote_sha = sha256_hex(&remote);
+            let matches = remote_sha.eq_ignore_ascii_case(&local_sealed_sha256);
+            Ok(RoundTrip {
+                ok: matches,
+                bytes_uploaded: status.uploaded_bytes,
+                bytes_downloaded: remote.len() as u64,
+                local_sha256: local_sealed_sha256,
+                remote_sha256: remote_sha,
+                message_id: message_id,
+                detail: if matches {
+                    "bytes match: the document Telegram stored is identical to the sealed file"
+                        .into()
+                } else {
+                    "MISMATCH: the document Telegram stored differs from the sealed file".into()
+                },
+            })
+        })
+    }
+
     /// Channels this account can post to, for the upload target picker.
     ///
     /// A `PostTarget` needs `(channel_id, access_hash)`; neither can be invented,
@@ -537,6 +636,44 @@ impl SessionHandle {
 pub struct UploadTarget {
     pub channel_id: i64,
     pub access_hash: i64,
+}
+
+/// The result of a full upload → download → compare cycle.
+///
+/// `ok` is true only when the digest of the bytes Telegram returned equals the
+/// digest of the sealed file on disk. Every field is a measurement.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoundTrip {
+    pub ok: bool,
+    pub bytes_uploaded: u64,
+    pub bytes_downloaded: u64,
+    pub local_sha256: String,
+    pub remote_sha256: String,
+    pub message_id: i64,
+    pub detail: String,
+}
+
+impl RoundTrip {
+    fn failed(detail: String, local: &str, remote: &str, message_id: i64) -> Self {
+        Self {
+            ok: false,
+            bytes_uploaded: 0,
+            bytes_downloaded: 0,
+            local_sha256: local.to_string(),
+            remote_sha256: remote.to_string(),
+            message_id,
+            detail,
+        }
+    }
+}
+
+/// Lowercase hex SHA-256 of a buffer. Local to the bridge so the report cannot
+/// drift from the comparison it is describing.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(bytes);
+    format!("{:x}", h.finalize())
 }
 
 /// One channel the account can upload to. Ids only plus the title Telegram

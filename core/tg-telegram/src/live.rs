@@ -331,6 +331,61 @@ impl GrammersClient {
         Ok(out)
     }
 
+    /// Fetch a document we posted earlier and return its bytes.
+    ///
+    /// This exists for one reason: **verification**. An upload that returns `Ok`
+    /// proves only that Telegram accepted the request. Checking that the bytes
+    /// came back identical is the only honest test of "the upload worked", and
+    /// doing it needs the message the send returned.
+    ///
+    /// `message_id` is the id from [`crate::DocumentRef`].
+    pub async fn download_posted_document(
+        &self,
+        message_id: i32,
+    ) -> Result<Vec<u8>, TgError> {
+        let messages = self
+            .client
+            .get_messages_by_id(self.target.to_peer(), &[message_id])
+            .await
+            .map_err(|e| TgError::from_invocation(&e))?;
+        let message = messages
+            .into_iter()
+            .flatten()
+            .next()
+            .ok_or_else(|| TgError {
+                kind: crate::ErrorKind::Permanent,
+                message: format!("message {message_id} is not in this channel"),
+                retry_after_secs: None,
+            })?;
+        let media = message.media().ok_or_else(|| TgError {
+            kind: crate::ErrorKind::Permanent,
+            message: format!("message {message_id} has no media"),
+            retry_after_secs: None,
+        })?;
+        let document = match media {
+            grammers_client::media::Media::Document(d) => d,
+            other => {
+                let _ = other;
+                return Err(TgError {
+                    kind: crate::ErrorKind::Permanent,
+                    message: "the message carries a photo, not a document".into(),
+                    retry_after_secs: None,
+                });
+            }
+        };
+
+        let mut iter = self.client.iter_download(&document);
+        let mut out = Vec::new();
+        while let Some(chunk) = iter
+            .next()
+            .await
+            .map_err(|e| TgError::from_invocation(&e))?
+        {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+
     /// Read an exact byte range of a document.
     pub async fn download_range_async(
         &self,
