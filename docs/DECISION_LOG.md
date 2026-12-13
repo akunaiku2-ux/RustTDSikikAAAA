@@ -1693,3 +1693,43 @@ Rust **341 → 342**, Kotlin 47.
 I am not claiming the test would have caught the clone at the call site — a clone
 argument leaves the test perfectly green. What it does is state the contract, so
 the next reader of that line knows where to look.
+
+## D-055 — `main` could not build, and F10 could not land until it could
+
+**Date:** 2026-12-13 · **Phase:** F10
+
+PR #1 was merged into `main` while this branch was still working on the upload
+verification. `main` then went red, and seven consecutive failures followed —
+none of them in the upload code. They were all consequences of a dependency bump
+that had been merged without ever compiling:
+
+| What | Why it broke | Fix |
+|---|---|---|
+| `rand` 0.10 | dropped `RngCore`; `rand::rng().fill_bytes()` compiles on 0.9, not 0.10, so the branch and `main` disagreed about a trait import | take bytes from `getrandom::fill` — the syscall underneath, stable across both |
+| `hkdf` 0.12 + `sha2` 0.11 | `hkdf` 0.12 is built on `digest` 0.10, `sha2` 0.11 on `digest` 0.11: `Sha256: OutputSizeUser` unsatisfied | `hkdf 0.13`, the line that matches 0.11 |
+| `aes-gcm` 0.11 | `Nonce::from_slice` deprecated; `-D warnings` turns that into an error | `Nonce::try_from`, which is also the honest form (it can fail) |
+| `sha2` 0.11 | its output is now `hybrid_array`, which has no `LowerHex` — `format!("{:x}", digest)` stopped compiling | write the digest out byte by byte |
+| Compose 1.14 alphas | declare `minCompileSdk 37.2`; plain `compileSdk 37` fails `checkDebugAarMetadata` | `compileSdk { version = release(37) { minorApiLevel = 2 } }` |
+
+**The mistake worth recording.** My first attempt at the merge was `git merge
+origin/main`, and it produced conflict markers in **27 files** — which I then
+committed. CI returned "0 jobs": a workflow file containing `<<<<<<<` does not
+parse, and GitHub silently creates no run. Two more runs were wasted before I
+read the YAML instead of the code. The fix was to reset, re-merge, and resolve
+`core/Cargo.toml` and `core/Cargo.lock` by hand — the second attempt conflicted
+in exactly those two files.
+
+`/tmp/ci.sh` now refuses to commit a rebase in progress or conflict markers in
+staged files. It also no longer polls "the newest run on the branch": it waits for
+a run whose `headSha` equals the commit it just pushed. Three times this session a
+green result was reported for a stale run, and twice a push that created no run at
+all was reported as success.
+
+**`compileSdk = 37.2` cannot be written as a decimal.** AGP rejects it with
+`Assignment type mismatch: actual type is 'Double', but 'Int?' was expected`, which
+says nothing about the block form existing. The official AGP 9 documentation and
+the `compileSdk { version = release(37) { minorApiLevel = 2 } }` spec answered it;
+a guess would not have.
+
+**Verified:** run `49120485114` — 6/6 green, Rust **342**, Kotlin **47**,
+`package: app.tgcloud.drive.agent`, with `main` fully merged into the branch.
