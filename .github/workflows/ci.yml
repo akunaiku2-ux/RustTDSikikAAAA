@@ -361,16 +361,14 @@ jobs:
         run: |
           set -o pipefail
           cp app/build.gradle.kts app/build.gradle.kts.bak
-          if ! grep -q 'applicationIdSuffix = ".agent"' app/build.gradle.kts; then
-            python3 - <<'PYEOF'
-import re
-p = "app/build.gradle.kts"
-s = open(p).read()
-m = re.search(r'(\s+debug\s*\{\n)', s)
-assert m, "debug build type not found"
-s = s[:m.end()] + '            applicationIdSuffix = ".agent"\n' + s[m.end():]
-open(p, "w").write(s)
-PYEOF
+          # Insert straight after the `debug {` line of the buildTypes block.
+          # A Python heredoc was tried first and put its body at column 0, which
+          # ends the YAML block scalar and made the whole workflow unparseable
+          # (run 49080395922 produced zero jobs). sed stays inside the block.
+          if ! grep -q 'applicationIdSuffix' app/build.gradle.kts; then
+            ln=$(grep -n -m1 '^        debug {' app/build.gradle.kts | cut -d: -f1)
+            test -n "$ln"
+            sed -i "${ln}a\\            applicationIdSuffix = \".agent\"" app/build.gradle.kts
           fi
           grep -n 'applicationIdSuffix' app/build.gradle.kts
           echo "| Package | \`app.tgcloud.drive.agent\` (installs beside the old app) |" >> /tmp/apk_table.md
