@@ -40,7 +40,7 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
 hkdf = "0.12"
-hmac = "0.12"
+hmac = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 proptest = "1"
