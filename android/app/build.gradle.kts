@@ -28,6 +28,15 @@ android {
         val tgApiHash = System.getenv("TG_API_HASH")?.trim() ?: ""
         buildConfigField("int", "TG_API_ID", tgApiId.toString())
         buildConfigField("String", "TG_API_HASH", "\"$tgApiHash\"")
+        // Configuration-time proof that the secret reached THIS build, without
+        // printing it: `api_hash` is a credential, but its *length* is not.
+        // Without this line "did the secret arrive?" can only be inferred, and
+        // inference is what the APK size cannot give (the signature block is
+        // page-padded, so a 33-byte change leaves the file size identical).
+        logger.lifecycle(
+            "app: credentials apiId=${if (tgApiId > 0) "set" else "missing"} " +
+                "apiHashLength=${tgApiHash.length}"
+        )
         // ARM64 ONLY (docs/ARCHITECTURE.md §10). CI apk-verify fails otherwise.
         ndk {
             abiFilters += "arm64-v8a"
@@ -108,7 +117,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3:1.5.0-alpha22")
+    implementation("androidx.compose.material3:material3:1.6.0-alpha02")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")

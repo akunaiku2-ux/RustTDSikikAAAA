@@ -35,12 +35,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 base64 = "0.22"
-rand = "0.9"
+rand = "0.10"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
 hkdf = "0.12"
-hmac = "0.12"
+hmac = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 proptest = "1"
