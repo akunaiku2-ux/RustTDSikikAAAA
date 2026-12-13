@@ -347,6 +347,34 @@ jobs:
           grep -q '^package app.tgcloud.drive.bridge.ffi$' "$gen"
           grep -q '"tg_ffi"' "$gen"
 
+      # Every runner signs with a *fresh* debug keystore, so two builds have
+      # different signing certificates and Android refuses to install one over
+      # the other ("App not installed"). Uninstalling first is not an option:
+      # it deletes the app's data, i.e. the Telegram session. Measured evidence:
+      # run 49079485634 -> e728e25e…, run 49079917851 -> 012aa8db….
+      # A debug-signed APK is also not updatable in place, so the honest fix is
+      # a *different package name*: this build installs beside the old one, and
+      # the user can uninstall the old app in their own time.
+      - name: Give this build its own package name (debug installs side by side)
+        working-directory: android
+        if: github.event_name != 'pull_request'
+        run: |
+          set -o pipefail
+          cp app/build.gradle.kts app/build.gradle.kts.bak
+          if ! grep -q 'applicationIdSuffix = ".agent"' app/build.gradle.kts; then
+            python3 - <<'PYEOF'
+import re
+p = "app/build.gradle.kts"
+s = open(p).read()
+m = re.search(r'(\s+debug\s*\{\n)', s)
+assert m, "debug build type not found"
+s = s[:m.end()] + '            applicationIdSuffix = ".agent"\n' + s[m.end():]
+open(p, "w").write(s)
+PYEOF
+          fi
+          grep -n 'applicationIdSuffix' app/build.gradle.kts
+          echo "| Package | \`app.tgcloud.drive.agent\` (installs beside the old app) |" >> /tmp/apk_table.md
+
       - name: Assemble debug APK + lint + unit tests
         working-directory: android
         # The Telegram API credentials are build inputs, never repository
@@ -522,11 +550,12 @@ jobs:
             echo "### APK verification"
             echo "| Check | Result |"
             echo "|---|---|"
+            echo "| Package | \`app.tgcloud.drive.agent\` (debug suffix) |"
             echo "| ABI | arm64-v8a only |"
             echo "| zipalign -P 16 | pass |"
             echo "| apksigner verify | pass |"
             echo "| Size | ${size} bytes (budget ${budget}) |"
-            [ -f /tmp/apk_table.md ] && cat /tmp/apk_table.md
+            if [ -f /tmp/apk_table.md ]; then cat /tmp/apk_table.md; fi || true
             echo "| Native libs | libtg_ffi.so + libjnidispatch.so present |"
           } >> "$GITHUB_STEP_SUMMARY"
 
