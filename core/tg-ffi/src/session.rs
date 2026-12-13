@@ -1080,8 +1080,13 @@ mod tests {
         placeholder.store(&snapshot, 1_000).unwrap();
         assert!(placeholder.load().unwrap().is_some());
 
-        let moved = adopt_account_id(db.clone(), keys.clone(), "local-default".into(), "6137268747".into())
-            .expect("adopt succeeds");
+        let moved = adopt_account_id(
+            db.clone(),
+            keys.clone(),
+            "local-default".into(),
+            "6137268747".into(),
+        )
+        .expect("adopt succeeds");
         assert_eq!(moved.as_deref(), Some("6137268747"));
 
         // The row is under the real id, and it still opens with the same key.
@@ -1097,10 +1102,15 @@ mod tests {
 
         // Nothing left to adopt the second time.
         assert_eq!(
-            adopt_account_id(db.clone(), keys.clone(), "local-default".into(), "6137268747".into()).unwrap(),
+            adopt_account_id(
+                db.clone(),
+                keys.clone(),
+                "local-default".into(),
+                "6137268747".into()
+            )
+            .unwrap(),
             None
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

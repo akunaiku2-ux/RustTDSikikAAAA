@@ -349,7 +349,10 @@ mod tests {
         // The timestamp is refreshed, so "how old is this session" stays true.
         assert!(matches!(
             store.lookup("6137268747").unwrap(),
-            SessionLookup::Found { updated_ms: 2_000, .. }
+            SessionLookup::Found {
+                updated_ms: 2_000,
+                ..
+            }
         ));
     }
 
@@ -357,8 +360,12 @@ mod tests {
     fn rename_refuses_to_overwrite_another_account() {
         let conn = store();
         let store = SessionStore::new(&conn).unwrap();
-        store.put("local-default", &SealedSession::new(vec![1]), 1_000).unwrap();
-        store.put("6137268747", &SealedSession::new(vec![2]), 1_000).unwrap();
+        store
+            .put("local-default", &SealedSession::new(vec![1]), 1_000)
+            .unwrap();
+        store
+            .put("6137268747", &SealedSession::new(vec![2]), 1_000)
+            .unwrap();
 
         let err = store.rename("local-default", "6137268747", 2_000);
         assert!(err.is_err(), "must not silently replace another account");
