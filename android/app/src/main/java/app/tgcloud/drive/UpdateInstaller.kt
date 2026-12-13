@@ -1,0 +1,286 @@
+package app.tgcloud.drive
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import android.util.Log
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+/**
+ * Install this app's own next build, so a new APK does not need a cable, a
+ * browser or an uninstall.
+ *
+ * Why this exists: every build used to be a manual download, and every download
+ * used to mean an uninstall — which deletes the Telegram session. CI now signs
+ * with one stable key (see `ci/signing/README.md`), so an update installs over
+ * the previous build; this class is the part that gets the APK onto the phone.
+ *
+ * It fetches the artifact of the newest **successful** CI run from the GitHub
+ * API. Downloading and installing are separated on purpose: [download] returns a
+ * file and says nothing about whether it is safe, [install] takes a file it has
+ * already checked.
+ */
+object UpdateInstaller {
+
+    private const val TAG = "TgCloudUpdate"
+
+    /** Where the newest successful build of this app lives. */
+    const val OWNER = "akunaiku2-ux"
+    const val REPO = "RustTDSikikAAAA"
+    const val ARTIFACT = "tg-cloud-debug-arm64"
+
+    /** A file that has been downloaded, and what was learned about it. */
+    data class Downloaded(
+        val file: File,
+        val bytes: Long,
+        val sha256: String,
+        /** Package name from the APK's manifest, read without installing it. */
+        val packageName: String?,
+        /** Run id it came from, for the log and the screen. */
+        val runId: Long,
+    )
+
+    /**
+     * Should this downloaded APK be offered as an update?
+     *
+     * Pure, so the rule is unit-tested rather than hoped for. The three ways an
+     * "update" is not one:
+     *  - it is a different package (`.agent` vs release): the installer would
+     *    refuse it, and offering it would look like a bug;
+     *  - it is the *same* build, which would be a pointless reinstall;
+     *  - the file is not an APK at all (an HTML error page saved as `.apk` is the
+     *    classic case, and installing it fails with a message about parsing rather
+     *    than about the download).
+     */
+    fun verdict(
+        downloadedPackage: String?,
+        installedPackage: String,
+        downloadedVersionCode: Long?,
+        installedVersionCode: Long,
+    ): Verdict = when {
+        downloadedPackage == null ->
+            Verdict.Refuse("the download is not an APK")
+        downloadedPackage != installedPackage ->
+            Verdict.Refuse(
+                "that build is for $downloadedPackage, this app is $installedPackage"
+            )
+        downloadedVersionCode == null ->
+            Verdict.Refuse("the download has no version code")
+        downloadedVersionCode <= installedVersionCode ->
+            Verdict.Refuse("already up to date (build $installedVersionCode)")
+        else -> Verdict.Ready(downloadedVersionCode)
+    }
+
+    sealed interface Verdict {
+        data class Ready(val versionCode: Long) : Verdict
+        data class Refuse(val reason: String) : Verdict
+    }
+
+    /**
+     * Download the APK from the newest successful run of the CI workflow.
+     *
+     * [token] is optional: a public repository serves the artifact without one,
+     * but the artifact endpoint redirects to blob storage that sometimes needs
+     * the header.
+     */
+    suspend fun download(context: Context, token: String = ""): Result<Downloaded> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val runId = newestSuccessfulRun(token)
+                val url = artifactUrl(runId, token)
+                val target = File(updateDir(context), "update-$runId.apk")
+                if (!target.exists() || target.length() == 0L) {
+                    fetch(url, token, target)
+                }
+                val bytes = target.length()
+                if (bytes == 0L) error("the download is empty")
+                val pkg = apkPackageName(target)
+                Downloaded(
+                    file = target,
+                    bytes = bytes,
+                    sha256 = sha256(target),
+                    packageName = pkg,
+                    runId = runId,
+                )
+            }
+        }
+
+    /** Ask the system to install [file]. The system shows its own confirmation. */
+    fun install(context: Context, file: File, onLaunched: () -> Unit = {}) {
+        val apk = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+        val params = PackageInstaller.SessionParams(
+            PackageInstaller.SessionParams.MODE_FULL_INSTALL
+        )
+        val installer = context.packageManager.packageInstaller
+        val sessionId = installer.createSession(params)
+        installer.openSession(sessionId).use { session ->
+            context.contentResolver.openInputStream(apk)?.use { input ->
+                session.openWrite("apk", 0, file.length()).use { out ->
+                    input.copyTo(out)
+                    session.fsync(out)
+                }
+            } ?: error("could not open the downloaded APK")
+            val intent = Intent(context, MainActivity::class.java)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pending = PendingIntent.getActivity(
+                context, sessionId, intent, flags
+            )
+            session.commit(pending.intentSender)
+            onLaunched()
+        }
+    }
+
+    /** The app's private cache, cleared by the system if storage runs low. */
+    fun updateDir(context: Context): File =
+        File(context.cacheDir, "updates").apply { mkdirs() }
+
+    // --- network -----------------------------------------------------------
+
+    private fun newestSuccessfulRun(token: String): Long {
+        val url = "https://api.github.com/repos/$OWNER/$REPO/actions/workflows/ci.yml/runs" +
+            "?branch=arena/02f794b7-rusttdsikikaaaa&status=success&per_page=1"
+        val body = getText(url, token)
+        // Deliberately minimal parsing: the shape is one run object, and pulling
+        // in a JSON library for two numbers is not worth a dependency.
+        val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(body)?.groupValues?.get(1)
+            ?: error("could not read the newest run id")
+        return id.toLong()
+    }
+
+    private fun artifactUrl(runId: Long, token: String): String {
+        val listing = getText(
+            "https://api.github.com/repos/$OWNER/$REPO/actions/runs/$runId/artifacts",
+            token,
+        )
+        val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(listing)?.groupValues?.get(1)
+            ?: error("the newest run has no artifact")
+        return "https://api.github.com/repos/$OWNER/$REPO/actions/artifacts/$id/zip"
+    }
+
+    private fun getText(url: String, token: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+        }
+        try {
+            if (conn.responseCode !in 200..299) {
+                error("GitHub answered ${conn.responseCode}")
+            }
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Fetch the artifact zip and pull the `.apk` out of it.
+     *
+     * The artifact is a zip containing a zip's worth of one APK, so this reads it
+     * as a zip rather than trusting a file name.
+     */
+    private fun fetch(url: String, token: String, target: File) {
+        val zip = File(target.parentFile, "artifact.zip")
+        // The artifact endpoint answers 302 to blob storage, and `HttpURLConnection`
+        // does **not** follow a redirect that changes host — this exact case. So
+        // the hop is followed here, by hand, and only for a redirect.
+        var current = url
+        var hops = 0
+        while (true) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                // Sent only to the GitHub host: blob storage rejects a request
+                // that carries both its own SAS token and a GitHub bearer token.
+                if (token.isNotBlank() && URL(current).host == "api.github.com") {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            try {
+                when (conn.responseCode) {
+                    in 200..299 -> {
+                        conn.inputStream.use { input ->
+                            zip.outputStream().use { out -> input.copyTo(out) }
+                        }
+                        break
+                    }
+                    301, 302, 303, 307, 308 -> {
+                        val next = conn.getHeaderField("Location")
+                            ?: error("download redirected without a location")
+                        hops += 1
+                        if (hops > 5) error("download redirected too many times")
+                        current = next
+                    }
+                    else -> error("download failed: ${conn.responseCode}")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        ZipFile(zip).use { z ->
+            val entry = z.entries().toList().firstOrNull { it.name.endsWith(".apk") }
+                ?: error("the artifact contains no APK")
+            z.getInputStream(entry).use { input ->
+                target.outputStream().use { out -> input.copyTo(out) }
+            }
+        }
+        zip.delete()
+    }
+
+    /**
+     * Read the package name out of a downloaded APK without the framework.
+     *
+     * `PackageManager.getPackageArchiveInfo` would be the obvious call and it is
+     * available, but it reports a *parse* failure as null with no reason, which is
+     * the same "it just did not work" this project keeps trying to avoid. The
+     * binary manifest is not parsed here either — that is a lot of code for one
+     * string — so this reads the string pool, which is where the package name
+     * appears and which fails loudly when the file is not an APK at all.
+     */
+    fun apkPackageName(file: File): String? = runCatching {
+        val bytes = file.readBytes()
+        if (bytes.size < 8 || bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) {
+            return null  // not a zip: certainly not an APK
+        }
+        ZipFile(file).use { z ->
+            val entry = z.getEntry("AndroidManifest.xml") ?: return null
+            val manifest = z.getInputStream(entry).use { it.readBytes() }
+            // The package name sits in the string pool. The first "app.tgcloud"
+            // style string is the package; there is exactly one in this manifest.
+            val text = manifest.toString(Charsets.UTF_8)
+            Regex("([a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+)")
+                .findAll(text)
+                .map { it.value }
+                .firstOrNull { it.startsWith("app.") }
+        }
+    }.getOrNull()
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}

@@ -1,0 +1,62 @@
+package app.tgcloud.drive
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * When a downloaded APK may be installed over this one.
+ *
+ * Every refusal here prevents a specific confusing outcome: an installer that
+ * rejects the package with a system message, a pointless reinstall, or "install
+ * failed" caused by an HTML error page saved under an `.apk` name.
+ */
+class UpdateVerdictTest {
+
+    private val app = "app.tgcloud.drive.agent"
+
+    @Test
+    fun aNewerBuildOfThisApp_isReady() {
+        assertEquals(
+            UpdateInstaller.Verdict.Ready(43),
+            UpdateInstaller.verdict(app, app, 43, 42)
+        )
+    }
+
+    @Test
+    fun theSameBuild_isRefusedAsUpToDate() {
+        val v = UpdateInstaller.verdict(app, app, 42, 42)
+        assertTrue("got $v", v is UpdateInstaller.Verdict.Refuse)
+        assertTrue((v as UpdateInstaller.Verdict.Refuse).reason.contains("up to date"))
+    }
+
+    @Test
+    fun anOlderBuild_isRefused() {
+        assertTrue(UpdateInstaller.verdict(app, app, 41, 42) is UpdateInstaller.Verdict.Refuse)
+    }
+
+    @Test
+    fun aBuildForAnotherPackage_isRefused() {
+        // The release app and the `.agent` build are different installs; the
+        // system would refuse this and it would look like a broken updater.
+        val v = UpdateInstaller.verdict("app.tgcloud.drive", app, 43, 42)
+        assertTrue("got $v", v is UpdateInstaller.Verdict.Refuse)
+        assertTrue((v as UpdateInstaller.Verdict.Refuse).reason.contains("app.tgcloud.drive,"))
+    }
+
+    @Test
+    fun aFileThatIsNotAnApk_isRefusedWithThatSentence() {
+        val v = UpdateInstaller.verdict(null, app, null, 42)
+        assertTrue("got $v", v is UpdateInstaller.Verdict.Refuse)
+        assertEquals(
+            "the download is not an APK",
+            (v as UpdateInstaller.Verdict.Refuse).reason
+        )
+    }
+
+    @Test
+    fun aMissingVersionCode_isRefused() {
+        val v = UpdateInstaller.verdict(app, app, null, 42)
+        assertTrue((v as UpdateInstaller.Verdict.Refuse).reason.contains("version code"))
+    }
+}
