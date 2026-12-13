@@ -135,6 +135,13 @@ impl Downloadable for RemoteDocument {
 /// Both values come from the index (they are not secrets, but they are
 /// session-bound, so they are never hard-coded).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostTarget {
+    /// Bare channel id (positive, without the `-100` prefix).
+    pub channel_id: i64,
+    /// `access_hash` for that channel.
+    pub access_hash: i64,
+}
+
 /// A channel this account can post to, as reported by Telegram.
 ///
 /// `id` is the bare id; `access_hash` is the credential Telegram issues for this
@@ -184,14 +191,6 @@ impl PostableChannel {
             _ => None,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PostTarget {
-    /// Bare channel id (positive, without the `-100` prefix).
-    pub channel_id: i64,
-    /// `access_hash` for that channel.
-    pub access_hash: i64,
 }
 
 impl PostTarget {
