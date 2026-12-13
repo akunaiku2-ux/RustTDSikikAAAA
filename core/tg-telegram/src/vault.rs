@@ -113,12 +113,7 @@ impl SessionVault {
         let key = Arc::clone(&self.key);
         // Shared, not copied: after `restash` the id changes, and a captured copy
         // would keep writing the old row back (D-053).
-        let account_id = Arc::new(Mutex::new(
-            self.account_id
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default(),
-        ));
+        let account_id = Arc::clone(&self.account_id);
         Arc::new(move |snapshot: &SessionSnapshot| {
             let vault = SessionVault {
                 conn: Arc::clone(&conn),
