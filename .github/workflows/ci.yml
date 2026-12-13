@@ -450,11 +450,17 @@ jobs:
                 echo "---"
               done < /tmp/errs | head -80
               echo '```'
-              echo "## gradle.log head"
+            } | tee /tmp/fail-summary.md >> "$GITHUB_STEP_SUMMARY"
+            # The report pipeline only keeps the last 200 lines of each `*.log`,
+            # which for a Gradle stack trace is the *bottom* of the trace — the
+            # part with no information. This file is short and starts with the
+            # cause, so it survives into `ci-report.md` intact.
+            {
+              echo "## gradle failure, from the top"
               echo '```text'
-              head -40 "${CI_LOG_DIR}/gradle.log"
+              grep -nE "What went wrong|Script compilation error|^e: |Unresolved reference|Caused by:|BUILD FAILED" -A 3 "${CI_LOG_DIR}/gradle.log" | head -40
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } > "${CI_LOG_DIR}/zz-gradle-cause.log"
             exit "$status"
           fi
 
