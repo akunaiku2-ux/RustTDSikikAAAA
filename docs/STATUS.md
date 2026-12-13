@@ -279,6 +279,25 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### Cold start restores the session `[PERANGKAT]`
+
+App closed completely (removed from the background stack) and reopened:
+
+```
+Signed in — Account 6137268747 is connected.
+```
+
+No code, no number, no password. The sealed row was read, unsealed with the
+Keystore key, and the client came up authorized. This closes the last unknown
+about *local* session handling.
+
+**Fixed in the same run:** the signed-in screen still showed a greyed
+**Continue** — the form's field was hidden but its button was not. Run
+`49089994661`, Rust **340**, Kotlin **33**.
+
+**What is still unproven: everything that touches the network.** No byte has been
+sent to or fetched from Telegram yet.
+
 ### The real account id, confirmed on the device `[PERANGKAT]`
 
 ```

@@ -1434,3 +1434,39 @@ on the diagnostics screen) and never mentions the seal key or the blob.
 **Still not verified:** a cold restart showing `Signed in` without a login (the
 `LaunchedEffect` restore), and any live Telegram upload/download. Those are the
 next device checks.
+
+## D-050 · Cold start restores the session — proven on the device
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+The app was closed completely (gone from the background stack, not paused) and
+reopened:
+
+```
+Signed in
+Account 6137268747 is connected.
+```
+
+**No login code, no phone number, no password.** The sealed session was read from
+`tg_sessions`, unsealed with the Keystore key, and the client came up authorized.
+This is the `LaunchedEffect` restore working on hardware — the part that had only
+ever been green in CI.
+
+It also confirms the whole chain underneath it: `storedAccountIds` found
+`6137268747` (D-048), `SessionChoice` opened exactly one candidate instead of
+refusing (D-049), the AAD bound to the *real* id unsealed correctly after the
+re-seal, and `isAuthorized()` agreed with the client rather than in-memory state.
+
+**The defect the success exposed.** The signed-in screen still showed a greyed
+**Continue** button. The form's *field* was hidden behind
+`when (if (ui.accountId != null) null else ui.step)`, but the submit button sat
+outside that check — so a leftover form offered to start a second login over a
+working session. Fixed: the button is inside the same `accountId == null` check.
+
+This is the same shape as the other defects in this phase: the screen showed the
+right words while its controls still belonged to the previous state.
+
+**Verified:** run `49089994661` — 6/6 green, Rust **340**, Kotlin **33**.
+
+**The remaining unknown is now one thing:** no byte has been sent to or fetched
+from Telegram. Every claim about upload, download and the archive layout is still
+untested against the real service.
