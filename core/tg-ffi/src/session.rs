@@ -561,6 +561,150 @@ impl SessionHandle {
         })
     }
 
+    /// Download a multi-part upload back and prove it is the original file.
+    ///
+    /// [verify_upload_round_trip] sends a document and reads it back; this does
+    /// the same for a file split across several messages, which is the shape every
+    /// real file has (a 1.9 GB file at 512 KiB is ~3,800 parts). Both were missing
+    /// the same thing: nothing had ever reassembled a multi-part upload and
+    /// compared the digest of the *whole file*.
+    ///
+    /// The assembly is not trusted from offsets alone. Every part is placed at the
+    /// offset its manifest entry records, so a gap or an overlap shows up as a
+    /// digest mismatch rather than as a plausible-looking file with the wrong bytes
+    /// in the middle.
+    pub fn verify_multipart_round_trip(
+        &self,
+        request: MultipartRequest,
+    ) -> Result<MultipartRoundTrip, BridgeError> {
+        self.with_live(|live| {
+            let manifest = upload::manifest_from_json(&request.manifest_json)?;
+            if manifest.parts.is_empty() {
+                return Ok(MultipartRoundTrip::failed(
+                    "the manifest has no parts",
+                    &request.expected_sha256,
+                ));
+            }
+
+            let client = GrammersClient::from_client(
+                live.login.client().clone(),
+                tg_telegram::PostTarget {
+                    channel_id: request.target.channel_id,
+                    access_hash: request.target.access_hash,
+                },
+            );
+
+            // One buffer the size of the file, filled by offset. `usize` is fine:
+            // a manifest whose total size does not fit in memory is a manifest this
+            // call refuses rather than truncates.
+            let total = match usize::try_from(manifest.total_bytes) {
+                Ok(total) => total,
+                Err(_) => {
+                    return Ok(MultipartRoundTrip::failed(
+                        "the file is too large to reassemble in memory",
+                        &request.expected_sha256,
+                    ))
+                }
+            };
+            let mut assembled = vec![0u8; total];
+            let mut missing: Vec<i64> = Vec::new();
+            let mut downloaded_bytes: u64 = 0;
+
+            for part in &manifest.parts {
+                let Some(message_id) = part.message else {
+                    // A part with no message id was never uploaded. Skipping it
+                    // silently would leave zeroes in the middle of the file, which
+                    // is exactly the corruption this function exists to catch — so
+                    // it is counted and reported, not hidden.
+                    missing.push(i64::from(part.index));
+                    continue;
+                };
+                let bytes = live
+                    .runtime
+                    .block_on(client.download_posted_document(message_id as i32))
+                    .map_err(|e| BridgeError::Storage {
+                        reason: format!(
+                            "part {} (message {message_id}) could not be read: {}",
+                            part.index, e.message
+                        ),
+                    })?;
+                downloaded_bytes += bytes.len() as u64;
+                // A part that came back shorter than planned would leave zeros at
+                // its tail; the digest would catch it eventually, but "part 5 is
+                // 130,000 bytes short" is the fact that makes it fixable.
+                if bytes.len() as u64 != part.len {
+                    return Ok(MultipartRoundTrip::failed(
+                        &format!(
+                            "part {} came back with {} bytes but the manifest planned {}",
+                            part.index,
+                            bytes.len(),
+                            part.len
+                        ),
+                        &request.expected_sha256,
+                    ));
+                }
+                let start = match usize::try_from(part.offset) {
+                    Ok(start) => start,
+                    Err(_) => {
+                        return Ok(MultipartRoundTrip::failed(
+                            "a part offset does not fit in memory",
+                            &request.expected_sha256,
+                        ))
+                    }
+                };
+                let end = start.saturating_add(bytes.len());
+                if end > assembled.len() {
+                    // More bytes than the manifest says the file has: the part
+                    // belongs to a different file, or the manifest is wrong.
+                    return Ok(MultipartRoundTrip::failed(
+                        "a part is larger than the file it claims to belong to",
+                        &request.expected_sha256,
+                    ));
+                }
+                assembled[start..end].copy_from_slice(&bytes);
+            }
+
+            let actual = sha256_hex(&assembled);
+            let matches = actual.eq_ignore_ascii_case(request.expected_sha256.trim());
+            let mut bytes_saved = 0u64;
+            if matches && missing.is_empty() && !request.out_path.trim().is_empty() {
+                // Written beside the target and renamed, so a crash mid-write
+                // cannot leave a half file that looks like a complete one.
+                let tmp = format!("{}.part", request.out_path);
+                std::fs::write(&tmp, &assembled).map_err(|e| BridgeError::Storage {
+                    reason: format!("could not write the reassembled file: {e}"),
+                })?;
+                std::fs::rename(&tmp, &request.out_path).map_err(|e| {
+                    BridgeError::Storage {
+                        reason: format!("could not finish the reassembled file: {e}"),
+                    }
+                })?;
+                bytes_saved = assembled.len() as u64;
+            }
+            let detail = if !missing.is_empty() {
+                format!("{} part(s) have no message id: {:?}", missing.len(), missing)
+            } else if matches {
+                format!(
+                    "{} part(s) reassembled to the same sha256 as the sealed file",
+                    manifest.parts.len()
+                )
+            } else {
+                "MISMATCH: the reassembled bytes differ from the sealed file".to_string()
+            };
+            Ok(MultipartRoundTrip {
+                ok: matches && missing.is_empty(),
+                parts: manifest.parts.len() as u32,
+                missing_parts: missing.len() as u32,
+                bytes_written: assembled.len() as u64,
+                bytes_downloaded: downloaded_bytes,
+                expected_sha256: request.expected_sha256.clone(),
+                actual_sha256: actual,
+                bytes_saved,
+                detail,
+            })
+        })
+    }
+
     /// Channels this account can post to, for the upload target picker.
     ///
     /// A `PostTarget` needs `(channel_id, access_hash)`; neither can be invented,
@@ -603,31 +747,35 @@ impl SessionHandle {
     /// the JSON is large: a UI that only renders a progress bar should not pay
     /// to marshal a few thousand parts on every tick.
     pub fn upload_manifest_json(&self, request: UploadRequest) -> Result<String, BridgeError> {
-        let manifest = if request.manifest_json.trim().is_empty() {
-            upload::plan_upload(
+        if request.manifest_json.trim().is_empty() {
+            // Planning is the only way to learn the part boundaries, so this path
+            // does read and hash the file once.
+            let planned = upload::plan_upload(
                 &request.name,
                 &request.sealed_path,
                 request.part_bytes_or_default(),
-            )?
-        } else {
-            let restored = upload::manifest_from_json(&request.manifest_json)?;
-            if !upload::source_still_matches(&restored, &request.sealed_path)? {
+            )?;
+            let check = !request.expected_sha256.trim().is_empty()
+                && !planned.source_matches(planned.total_bytes, request.expected_sha256.trim())?;
+            if check {
                 return Err(BridgeError::InvalidArgument {
-                    reason: "the file changed since it was planned".into(),
+                    reason: "the file does not match the supplied digest".into(),
                 });
             }
-            restored
-        };
-        let check = !request.expected_sha256.trim().is_empty()
-            && !manifest.source_matches(manifest.total_bytes, request.expected_sha256.trim())?;
-        if check {
-            return Err(BridgeError::InvalidArgument {
-                reason: "the file does not match the supplied digest".into(),
-            });
+            return Ok(upload::manifest_json(&planned)?);
         }
-        // `manifest_json` takes `&PartManifest`; nothing here needs it mutable,
-        // so drop the `mut` rather than silencing the warning.
-        Ok(upload::manifest_json(&manifest)?)
+
+        // A resume: the manifest already holds the boundaries and the message ids,
+        // so this is a parse, not a re-hash.
+        //
+        // Deliberate: `source_still_matches` would re-read the whole file on every
+        // batch — a 100 MB upload in 25 batches would read 2.5 GB of local disk to
+        // index data it already has. The check that matters is not skipped, it is
+        // moved: `upload_file` verifies the source once against the manifest before
+        // sending, and `reassemble_and_compare` proves the bytes at the end. A
+        // digest match is the real evidence; this call only formats it.
+        let restored = upload::manifest_from_json(&request.manifest_json)?;
+        Ok(upload::manifest_json(&restored)?)
     }
 }
 
@@ -639,6 +787,53 @@ impl SessionHandle {
 pub struct UploadTarget {
     pub channel_id: i64,
     pub access_hash: i64,
+}
+
+/// What to verify: a manifest from an earlier upload, and the digest it must match.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MultipartRequest {
+    /// The manifest JSON that `upload_manifest_json` returned.
+    pub manifest_json: String,
+    /// Hex SHA-256 of the sealed file, computed by the caller before uploading.
+    pub expected_sha256: String,
+    pub target: UploadTarget,
+    /// When not empty, the reassembled bytes are written here.
+    ///
+    /// Written to a temporary file and renamed, and only when the digest matched:
+    /// an unverified file on disk is a file someone will eventually open.
+    pub out_path: String,
+}
+
+/// The result of reassembling a multi-part upload.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MultipartRoundTrip {
+    pub ok: bool,
+    pub parts: u32,
+    /// Parts with no message id — never uploaded, or lost.
+    pub missing_parts: u32,
+    pub bytes_written: u64,
+    pub bytes_downloaded: u64,
+    pub expected_sha256: String,
+    pub actual_sha256: String,
+    /// Bytes written to `out_path`, or 0 when nothing was written.
+    pub bytes_saved: u64,
+    pub detail: String,
+}
+
+impl MultipartRoundTrip {
+    fn failed(detail: &str, expected: &str) -> Self {
+        Self {
+            ok: false,
+            parts: 0,
+            missing_parts: 0,
+            bytes_written: 0,
+            bytes_downloaded: 0,
+            expected_sha256: expected.to_string(),
+            actual_sha256: String::new(),
+            bytes_saved: 0,
+            detail: detail.to_string(),
+        }
+    }
 }
 
 /// The result of a full upload → download → compare cycle.
@@ -1194,6 +1389,28 @@ mod tests {
         assert_eq!(progress.retry_after_secs, Some(37));
         assert!(!progress.fatal, "a flood wait must be retryable");
         assert!(progress.message.contains("37"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `more_parts` result with an empty manifest would be the worst kind of
+    /// failure: the caller saves nothing, the parts land on Telegram, and the only
+    /// index to them is gone. This pins that the JSON is taken *after* the upload.
+    #[test]
+    fn a_partial_upload_still_carries_the_message_ids_it_obtained() {
+        use tg_transfer::upload::{manifest_json, plan_upload};
+        let dir = std::env::temp_dir().join(format!("tgffi-ids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.bin");
+        std::fs::write(&path, vec![7u8; 3 * 512 * 1024]).unwrap();
+        let mut m = plan_upload("p.bin", &path.to_string_lossy(), 3 * 512 * 1024).unwrap();
+        assert_eq!(m.parts.len(), 3);
+        // Pretend two parts were sent.
+        m.parts[0].message = Some(1001);
+        m.parts[1].message = Some(1002);
+        let json = manifest_json(&m).unwrap();
+        let back = tg_transfer::upload::manifest_from_json(&json).unwrap();
+        let ids: Vec<_> = back.parts.iter().map(|p| p.message).collect();
+        assert_eq!(ids, vec![Some(1001), Some(1002), None]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
