@@ -1672,3 +1672,24 @@ never reaches the screen.
 button exists and CI is green (`49108290324`, Rust 341, Kotlin **47**); the claim
 "upload works" waits for the phone to press it and show matching digests in
 `TGVault_TEST`.
+
+### The bug this found, before the phone could
+
+Reading the new call against `upload_file` (which is already tested) turned up a
+real defect in my own code: `drive(&mut manifest.clone(), …)` — the ids Telegram
+returns are recorded **on the manifest passed in**, so the clone meant the upload
+succeeded and every message id was dropped on the next line. The fetch-back would
+have asked for message `0` and failed with "message 0 is not in this channel".
+
+Nothing in CI would have caught that: the upload path was green, the round trip
+had no test, and the failure would have appeared on the phone as a mysterious
+download error. It was found by reading the call against the proven one.
+
+Now pinned by `drive_records_message_ids_on_the_manifest_it_is_given`
+(`tg-transfer`): plans two parts, drives them against `FakeWire`, asserts both
+carry an id **on the manifest the caller passed**. Run `49109568519` — 6/6 green,
+Rust **341 → 342**, Kotlin 47.
+
+I am not claiming the test would have caught the clone at the call site — a clone
+argument leaves the test perfectly green. What it does is state the contract, so
+the next reader of that line knows where to look.
