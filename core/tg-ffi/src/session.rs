@@ -674,15 +674,17 @@ impl SessionHandle {
                 std::fs::write(&tmp, &assembled).map_err(|e| BridgeError::Storage {
                     reason: format!("could not write the reassembled file: {e}"),
                 })?;
-                std::fs::rename(&tmp, &request.out_path).map_err(|e| {
-                    BridgeError::Storage {
-                        reason: format!("could not finish the reassembled file: {e}"),
-                    }
+                std::fs::rename(&tmp, &request.out_path).map_err(|e| BridgeError::Storage {
+                    reason: format!("could not finish the reassembled file: {e}"),
                 })?;
                 bytes_saved = assembled.len() as u64;
             }
             let detail = if !missing.is_empty() {
-                format!("{} part(s) have no message id: {:?}", missing.len(), missing)
+                format!(
+                    "{} part(s) have no message id: {:?}",
+                    missing.len(),
+                    missing
+                )
             } else if matches {
                 format!(
                     "{} part(s) reassembled to the same sha256 as the sealed file",
