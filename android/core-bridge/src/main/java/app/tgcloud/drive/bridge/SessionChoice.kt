@@ -4,10 +4,15 @@ package app.tgcloud.drive.bridge
  * Which stored account id a launch should open, decided as a pure function so it
  * can be tested on the JVM without a device, a database or the native library.
  *
- * The rule is deliberately conservative: **one** candidate is restored, anything
- * else is refused with a reason. Restoring "one of several" would be a coin flip
- * over someone's messages, and opening the placeholder while a real row exists
- * would restore debris instead of the account (D-046).
+ * The rule: **exactly one real Telegram id** is restored. Several real ids are
+ * refused, because a coin flip over whose messages to open is not a feature.
+ *
+ * The placeholder row (`local-default`) is not a candidate — it is debris from
+ * the pre-D-048 build, has no Telegram session behind it, and cannot be opened.
+ * Its presence next to one real id used to force a refusal, and the reason was
+ * "refusing to guess": the app then asked for a login code on every cold start
+ * while a perfectly good session sat in the database (D-049, device report R15).
+ * Ignoring a row that cannot even be opened is not guessing.
  */
 sealed interface SessionChoice {
     /** Nothing stored (fresh install) or only the placeholder row. */
@@ -24,10 +29,6 @@ sealed interface SessionChoice {
             val candidates = stored.filter { it != placeholder }
             return when {
                 candidates.isEmpty() -> Fresh
-                placeholder in stored -> Refuse(
-                    "two stored sessions (${stored.joinToString(", ")}); " +
-                        "refusing to guess which one to open"
-                )
                 candidates.size == 1 -> Open(candidates.single())
                 else -> Refuse(
                     "several stored accounts (${candidates.joinToString(", ")}); " +

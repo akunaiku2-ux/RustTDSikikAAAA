@@ -258,6 +258,16 @@ object CoreBridge {
     private var loginSession: SessionHandle? = null
 
     /**
+     * The account id this process is currently using, or null before a session.
+     *
+     * [accountKey] moves from the placeholder to the real Telegram id once the
+     * session is adopted (D-048), so this is the id a stored upload target should
+     * be tagged with — not the startup placeholder.
+     */
+    fun currentAccountId(): String? =
+        loginSession?.let { accountKey.takeIf { id -> id != "local-default" } }
+
+    /**
      * The open session, for calls that need the handle itself.
      *
      * Exposed rather than wrapped so a caller can hand a whole `UploadRequest`
