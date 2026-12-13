@@ -504,9 +504,7 @@ impl SessionHandle {
             ));
             let outcome = match outcome {
                 Ok(o) => o,
-                Err(e) => {
-                    return Ok(RoundTrip::failed(format!("upload failed: {e}"), "", "", 0))
-                }
+                Err(e) => return Ok(RoundTrip::failed(format!("upload failed: {e}"), "", "", 0)),
             };
             let status = upload::status_of(&manifest);
             let message_id = match manifest.parts.first().and_then(|p| p.message) {

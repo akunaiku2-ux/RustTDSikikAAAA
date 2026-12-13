@@ -339,10 +339,7 @@ impl GrammersClient {
     /// doing it needs the message the send returned.
     ///
     /// `message_id` is the id from [`crate::DocumentRef`].
-    pub async fn download_posted_document(
-        &self,
-        message_id: i32,
-    ) -> Result<Vec<u8>, TgError> {
+    pub async fn download_posted_document(&self, message_id: i32) -> Result<Vec<u8>, TgError> {
         let messages = self
             .client
             .get_messages_by_id(self.target.to_peer(), &[message_id])
