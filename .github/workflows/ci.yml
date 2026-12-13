@@ -141,13 +141,18 @@ jobs:
           set -uo pipefail
           mkdir -p "${CI_LOG_DIR}"
           SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
+          RND=$(ls -d ~/.cargo/registry/src/*/rand-0.10.* 2>/dev/null | head -1)
           {
-            echo "== message/*.rs files =="
-            ls "$SRC/src/message" 2>/dev/null
-            echo "== every pub fn in message/ mentioning media =="
-            grep -rn "pub fn " "$SRC/src/message" 2>/dev/null | grep -iE "media|document|downloadable" | head -20
-            echo "== Media enum =="
-            grep -rn "pub enum Media" -A 22 "$SRC/src/media" 2>/dev/null | head -28
+            echo "== rand 0.10 crate root =="
+            echo "path: $RND"
+            echo "-- lib.rs re-exports --"
+            grep -n "^pub use\|^pub mod" "$RND/src/lib.rs" 2>/dev/null | head -20
+            echo "-- where is RngCore --"
+            grep -rn "pub trait RngCore" "$RND/src" 2>/dev/null | head -3
+            echo "-- rng() signature --"
+            grep -rn "pub fn rng()" -A 3 "$RND/src" 2>/dev/null | head -8
+            echo "-- fill_bytes on RngCore --"
+            grep -rn "fn fill_bytes" "$RND/src" 2>/dev/null | head -3
           } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
 
       - name: cargo clippy
