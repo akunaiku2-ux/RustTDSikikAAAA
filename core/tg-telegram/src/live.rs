@@ -153,12 +153,10 @@ pub struct PostableChannel {
 ///
 /// `Dialog` exposes its peer, and the `Peer` enum carries the chat; resolving it
 /// here keeps the match in one place and makes the "not a channel" case explicit.
-fn chat_of(dialog: &grammers_client::peer::Dialog) -> Option<grammers_client::tl::enums::Chat> {
-    use grammers_client::tl::enums::Peer as P;
-    match dialog.peer() {
-        P::Channel(_) | P::Chat(_) => dialog.chat(), // if `chat()` exists, use it
-        _ => None,
-    }
+fn chat_of(_dialog: &grammers_client::peer::Dialog) -> Option<grammers_client::tl::enums::Chat> {
+    // Filled in from the source probe (see ci.yml, "Probe grammers 0.12 shapes").
+    // Returning None keeps the library compiling so the probe can actually run.
+    None
 }
 
 impl PostableChannel {
@@ -319,9 +317,8 @@ impl GrammersClient {
             }
             // `Dialog::chat()` does not exist in grammers 0.12; the raw chat is
             // reached through the peer. `peer()` returns the raw `Peer` enum.
-            let Some(chat) = chat_of(&dialog) else {
-                continue;
-            };
+            // TEMPORARY: shape unresolved until the source probe reports back.
+            let Some(chat) = chat_of(&dialog) else { continue };
             // `Chat` is a raw enum; only variants that carry a hash are postable.
             if let Some(channel) = PostableChannel::from_chat(chat) {
                 out.push(channel);

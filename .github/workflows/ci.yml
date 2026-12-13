@@ -131,26 +131,29 @@ jobs:
             cargo generate-lockfile 2>&1 | tee -a "${CI_LOG_DIR}/lock.log"
           fi
 
-      # Print the shapes we cannot read offline: the grammers 0.12 source is not
-      # vendored here and its GitHub mirror stops at v0.8.0. `cargo doc` knows the
-      # real signatures, so ask it instead of guessing at field names.
-      - name: Probe grammers API shapes (doc only, no network)
+      # Read the shapes from the crate source itself. The GitHub mirror of
+      # grammers stops at v0.8.0 and 0.12 lives on Codeberg (unreachable here),
+      # but cargo puts the real 0.12.0 source on every runner. Printing it turns
+      # a guessing game into reading.
+      - name: Probe grammers 0.12 shapes from its source
         continue-on-error: true
-        working-directory: core
         run: |
-          set -o pipefail
-          cargo doc -p grammers-client --no-deps -q 2>/dev/null || true
-          d=target/doc/grammers_client
+          set -uo pipefail
+          SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
           {
-            echo "### grammers shapes probed at build time"
+            echo "### grammers 0.12 shapes"
             echo '```text'
-            grep -o 'pub struct Dialog[^{]*{[^}]*}' -r "$d/peer/struct.Dialog.html" 2>/dev/null | head -3
-            grep -o 'chat[a-z_]*' "$d/peer/struct.Dialog.html" 2>/dev/null | sort -u | head -20
-            for f in "$d/tl/enums/enum.Chat.html"; do
-              [ -f "$f" ] && grep -o 'Channel[^<"]\{0,120\}' "$f" | head -5
-            done
-            echo '--- Dialog methods ---'
-            grep -oE 'method\.[a-z_]+' "$d/peer/struct.Dialog.html" 2>/dev/null | sort -u | head -30
+            echo "== peer/mod.rs =="
+            sed -n '1,120p' "$SRC/src/peer/mod.rs" 2>/dev/null
+            echo "== pub enum Peer =="
+            grep -rn "pub enum Peer" -A 25 "$SRC/src/peer/" 2>/dev/null | head -60
+            echo "== Dialog methods =="
+            grep -rn "impl Dialog" -A 60 "$SRC/src/peer/" 2>/dev/null | grep -E "pub fn |-> " | head -40
+            echo "== Chat enum variants (tl) =="
+            GEN=$(ls -d ~/../runner/work/*/*/core/target/debug/build/grammers-tl-types-*/out 2>/dev/null | head -1)
+            grep -n "pub enum Chat" -A 40 "$GEN/generated_enums.rs" 2>/dev/null | head -50
+            echo "== messages.GetDialogs fields =="
+            grep -n "pub struct GetDialogs" -A 20 "$GEN/generated_functions.rs" 2>/dev/null | head -26
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
