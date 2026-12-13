@@ -279,6 +279,20 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F10 — The channel picker is wired
+
+Signed in → **Choose upload channel** → the list Telegram returns, as buttons.
+The choice is held in memory (`CoreBridge.uploadTarget`) because an `access_hash`
+is bound to the session that obtained it; persisting it would break confusingly
+after a re-login.
+
+Three states, not two: `NotAsked` / `Failed(reason)` / `Loaded(list)`. A screen
+branching only on `isEmpty()` cannot tell "no channels" from "Telegram refused" —
+the same ambiguity as `0 session(s)` in D-040.
+
+Run `49100566654` · 6/6 · Rust **340** · Kotlin **38**.
+**The list has still never been fetched from Telegram.**
+
 ### F10 — An upload target can now be chosen
 
 A `PostTarget` needs `(channel_id, access_hash)` and **neither can be invented**:

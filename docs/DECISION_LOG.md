@@ -1528,3 +1528,48 @@ edit. Both were found by reading the error, not by luck.
 **Still not verified:** the picker with real dialogs. `list_postable_channels`
 has never run against Telegram; it compiles, and that is all that can be said
 until the phone asks for the list.
+
+## D-052 · The channel picker: three states, because two of them look alike
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F10 · **Label:** `[HASIL-CI]`
+
+**What was built.** `ChannelPickerScreen` asks `CoreBridge.listChannels()` when it
+opens, lists what Telegram returns as buttons, and remembers the choice in
+`CoreBridge.uploadTarget`. Reachable from the signed-in screen ("Choose upload
+channel").
+
+**The design decision that matters: `NotAsked` / `Failed` / `Loaded` are three
+states, not one.**
+
+```kotlin
+sealed interface ChannelListState {
+    data object NotAsked : ChannelListState
+    data class Failed(val reason: String) : ChannelListState
+    data class Loaded(val titles: List<String>) : ChannelListState
+}
+```
+
+A screen that only branches on `isEmpty()` cannot tell "you have no channels"
+from "Telegram refused to answer" from "nobody asked yet", and all three would
+render the same empty list. This is the same mistake as `0 session(s)` (D-040) in
+a new place: a marker that cannot distinguish a measured zero from a failed
+measurement.
+
+**Errors are sentences, and the raw RPC name never reaches the user**
+(`describeListFailure`, five tests): `FLOOD_WAIT` → "rate-limiting",
+`AUTH_KEY_UNREGISTERED` → "sign in again", and the test asserts the identifier
+itself is absent from the output.
+
+**The target is memory-only, on purpose.** An `access_hash` is bound to the
+session that obtained it; persisting one and reusing it after re-login fails in a
+way that looks like a permissions bug. `CoreBridge.uploadTarget` is `@Volatile`
+and never written to disk. After signing in again the user re-picks — which is
+honest, and is what the next phase will smooth over.
+
+**Verified:** run `49100566654` — 6/6 green, Rust **340**, Kotlin **33 → 38**
+(`ChannelPickerTextTest` 5 cases executed).
+
+**Not verified:** the list itself. `list_channels` has still never run against
+Telegram. If `iter_dialogs` needs a larger limit, or if megagroups arrive as
+`PeerKind::Group` rather than `Channel`, the picker will show "Telegram returned
+no channels" — which is why that state names the cause instead of showing a blank
+screen.
