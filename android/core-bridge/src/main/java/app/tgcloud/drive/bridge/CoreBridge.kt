@@ -257,6 +257,14 @@ object CoreBridge {
     @Volatile
     private var loginSession: SessionHandle? = null
 
+    /**
+     * The open session, for calls that need the handle itself.
+     *
+     * Exposed rather than wrapped so a caller can hand a whole `UploadRequest`
+     * to Rust in one crossing; every such call still runs off the UI thread.
+     */
+    fun sessionHandle(): SessionHandle? = loginSession
+
     /** True when a session handle is open in this process. */
     fun hasOpenSession(): Boolean = loginSession != null
 

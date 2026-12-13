@@ -138,6 +138,8 @@ fun HomeScreen(
     var recoveryBusy by remember { mutableStateOf(false) }
     var streamText by remember { mutableStateOf("") }
     var streamBusy by remember { mutableStateOf(false) }
+        var roundTripBusy by remember { mutableStateOf(false) }
+        var roundTripText by remember { mutableStateOf("") }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -372,6 +374,33 @@ fun HomeScreen(
 
         if (streamText.isNotEmpty()) {
             Text(text = streamText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // The only test that proves an upload: seal a file, POST it to the
+        // chosen channel, fetch the document back, and compare SHA-256 digests.
+        // "Ok" from the upload alone means Telegram accepted the request; it
+        // does not mean the bytes survived. This one checks the bytes.
+        Button(
+            enabled = !roundTripBusy,
+            onClick = {
+                roundTripBusy = true
+                roundTripText = ""
+                scope.launch {
+                    // The report carries digests; `line()` is the one-sentence
+                    // version of it, which is what this screen shows.
+                    roundTripText = guardedStep("runUploadRoundTrip") {
+                        withContext(Dispatchers.IO) { UploadRoundTrip.run().line() }
+                    }
+                    roundTripBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (roundTripBusy) "Verifying upload…" else "Test upload + download (live)")
+        }
+
+        if (roundTripText.isNotEmpty()) {
+            Text(text = roundTripText, style = MaterialTheme.typography.bodySmall)
         }
 
         // Whole-file decrypt, the counterpart of the TGCE test above. Seal a
