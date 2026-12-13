@@ -459,6 +459,41 @@ impl SessionHandle {
         }
     }
 
+    /// Channels this account can post to, for the upload target picker.
+    ///
+    /// A `PostTarget` needs `(channel_id, access_hash)`; neither can be invented,
+    /// so this is the only way the app can learn them. Read-only: listing
+    /// dialogs changes nothing on the account.
+    ///
+    /// Bounded on the Rust side (200 dialogs). Returns an error rather than an
+    /// empty list when the call fails, so "nothing to choose" and "could not
+    /// ask Telegram" never look the same in the UI.
+    pub fn list_channels(&self) -> Result<Vec<ChannelChoice>, BridgeError> {
+        self.with_live(|live| {
+            let client = GrammersClient::from_client(
+                live.login.client().clone(),
+                tg_telegram::PostTarget {
+                    channel_id: 0,
+                    access_hash: 0,
+                },
+            );
+            let channels = live
+                .runtime
+                .block_on(client.list_postable_channels())
+                .map_err(|e| BridgeError::Storage {
+                    reason: format!("could not list channels: {}", e.message),
+                })?;
+            Ok(channels
+                .into_iter()
+                .map(|c| ChannelChoice {
+                    channel_id: c.id,
+                    access_hash: c.access_hash,
+                    title: c.title,
+                })
+                .collect())
+        })
+    }
+
     /// The manifest JSON for an upload in progress, so the caller can persist it
     /// between calls (and across app restarts).
     ///
@@ -502,6 +537,15 @@ impl SessionHandle {
 pub struct UploadTarget {
     pub channel_id: i64,
     pub access_hash: i64,
+}
+
+/// One channel the account can upload to. Ids only plus the title Telegram
+/// shows; no usernames, no phone numbers, no member lists.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChannelChoice {
+    pub channel_id: i64,
+    pub access_hash: i64,
+    pub title: String,
 }
 
 /// Everything one upload call needs, as a record.

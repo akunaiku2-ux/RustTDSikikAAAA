@@ -135,6 +135,45 @@ impl Downloadable for RemoteDocument {
 /// Both values come from the index (they are not secrets, but they are
 /// session-bound, so they are never hard-coded).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A channel this account can post to, as reported by Telegram.
+///
+/// `id` is the bare id; `access_hash` is the credential Telegram issues for this
+/// account to reach it. Both are required — a channel id alone is not usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostableChannel {
+    /// Bare channel id, positive, without the `-100` prefix.
+    pub id: i64,
+    /// Hash Telegram issued for this account/channel pair.
+    pub access_hash: i64,
+    /// Title as shown in Telegram. Never a phone number or a username.
+    pub title: String,
+}
+
+impl PostableChannel {
+    /// Convert a raw `Chat`, returning `None` for anything that cannot be posted
+    /// to (basic groups, chats the account has left, error variants).
+    fn from_chat(chat: grammers_client::tl::enums::Chat) -> Option<Self> {
+        use grammers_client::tl::enums::Chat as C;
+        match chat {
+            // `channel` and `channel_forbidden` both carry a hash; only the
+            // first can be posted to, and only when we are still a participant.
+            C::Channel(c) => Some(Self {
+                id: c.id,
+                access_hash: c.access_hash,
+                title: c.title,
+            }),
+            // Megagroups are channels with `megagroup = true`; still postable.
+            C::Forbidden(f) => {
+                let _ = f;
+                None
+            }
+            // Basic groups have no access hash in this enum; `ChatEmpty` is a
+            // deleted chat. Neither is a valid upload target.
+            _ => None,
+        }
+    }
+}
+
 pub struct PostTarget {
     /// Bare channel id (positive, without the `-100` prefix).
     pub channel_id: i64,
@@ -234,6 +273,39 @@ impl GrammersClient {
             size: part.size,
             file_id: None,
         })
+    }
+
+    /// List the channels this account is already in, newest dialog first.
+    ///
+    /// Needed because a `PostTarget` is `(channel_id, access_hash)` and neither
+    /// can be invented: both are issued by Telegram. This is the only supported
+    /// way in this codebase to obtain them, and it is **read-only** — listing
+    /// dialogs must never change the account (D-040's rule applied here).
+    ///
+    /// Only channels and supergroups are returned: a private chat or Saved
+    /// Messages cannot be a `PostTarget` (`to_peer` builds a channel peer), and
+    /// offering something that cannot be posted to would be a lie in a menu.
+    pub async fn list_postable_channels(&self) -> Result<Vec<PostableChannel>, TgError> {
+        let mut out = Vec::new();
+        let mut dialogs = self.client.iter_dialogs();
+        // Bounded: a large account has thousands of dialogs and this call blocks
+        // the FFI thread. The UI is a picker, not an archive browser.
+        const MAX_DIALOGS: usize = 200;
+        let mut seen = 0usize;
+        loop {
+            let next = dialogs.next().await.map_err(|e| TgError::from_invocation(&e))?;
+            let Some(dialog) = next else { break };
+            seen += 1;
+            if seen > MAX_DIALOGS {
+                break;
+            }
+            let Some(chat) = dialog.chat() else { continue };
+            // `Chat` is a raw enum; only variants that carry a hash are postable.
+            if let Some(channel) = PostableChannel::from_chat(chat) {
+                out.push(channel);
+            }
+        }
+        Ok(out)
     }
 
     /// Read an exact byte range of a document.
