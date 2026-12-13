@@ -1,6 +1,6 @@
 package app.tgcloud.drive
 
-import app.tgcloud.drive.bridge.SessionKeys
+import app.tgcloud.drive.bridge.ffi.SessionKeys
 
 /**
  * The Telegram API credentials, read **only** from the build.
