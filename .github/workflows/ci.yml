@@ -575,11 +575,17 @@ jobs:
             # The APK carries the API hash once the secrets exist, and this
             # repository is public: if the artifact is anonymous-readable, the
             # credential ships with it. Measured, not assumed.
+            # `|| true` on every step: a probe that finds nothing must never
+            # fail the job that publishes the report.
             art=$(curl -s "https://api.github.com/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
-                  | grep -o '"id":[0-9]*,"name":"tg-cloud-debug-arm64"' | head -1 | cut -d: -f2 | cut -d, -f1)
-            anon=$(curl -s -o /dev/null -w '%{http_code}' \
-                   "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/${art}/zip" || echo "curl-failed")
-            echo "anon artifact download (no token) for id ${art}: HTTP ${anon}"
+                  | grep -o '"id":[0-9]*,"name":"tg-cloud-debug-arm64"' | head -1 | cut -d, -f1 | cut -d: -f2 || true)
+            if [ -n "${art}" ]; then
+              anon=$(curl -s -o /dev/null -w '%{http_code}' \
+                     "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/${art}/zip" 2>/dev/null || true)
+              echo "anon artifact download (no token) for id ${art}: HTTP ${anon:-unknown}"
+            else
+              echo "anon artifact download: artifact id not found"
+            fi
             echo ""
           } > ci-report.md
           for d in all-logs/logs-*; do
