@@ -425,10 +425,7 @@ impl SessionHandle {
     /// Kept as a separate call rather than a field on `UploadProgress` because
     /// the JSON is large: a UI that only renders a progress bar should not pay
     /// to marshal a few thousand parts on every tick.
-    pub fn upload_manifest_json(
-        &self,
-        request: UploadRequest,
-    ) -> Result<String, BridgeError> {
+    pub fn upload_manifest_json(&self, request: UploadRequest) -> Result<String, BridgeError> {
         let manifest = if request.manifest_json.trim().is_empty() {
             upload::plan_upload(
                 &request.name,
