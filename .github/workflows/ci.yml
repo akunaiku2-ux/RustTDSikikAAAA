@@ -602,6 +602,9 @@ jobs:
       # d11279f6) and the only way to install an update was to uninstall — which
       # deletes the Telegram session.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # May not exist: a pull_request build has no signing step, so it writes no
+        # fingerprint. Absence is handled below, not here.
+        continue-on-error: true
         with:
           name: logs-android-debug
           path: build-logs
@@ -648,8 +651,14 @@ jobs:
           # if it changes between runs, "just install the new APK" is wrong advice.
           pkg=$("${ANDROID_HOME}/build-tools/${BT}/aapt2" dump packagename "$apk" | tr -d '\r')
           echo "package: ${pkg}"
+          # The package must be the debug app, with or without the `.agent`
+          # suffix — the suffix is added only on push (so a downloaded debug APK
+          # installs beside the release app), while a pull_request build keeps the
+          # plain id. This check used to demand `.agent` unconditionally and so
+          # failed every PR run for a reason that had nothing to do with the code
+          # (run 49156908402). What must never happen is a *release* package here.
           case "$pkg" in
-            *".agent") ;;  # debug build installed beside the release app
+            app.tgcloud.drive|app.tgcloud.drive.agent) ;;
             *) echo "::error::unexpected package ${pkg}"; exit 1 ;;
           esac
           fp=$("${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --print-certs "$apk" \
