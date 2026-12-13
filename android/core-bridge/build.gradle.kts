@@ -21,7 +21,7 @@ dependencies {
     // Required by the UniFFI-generated cleaner, which is emitted only once the
     // bridge exposes an object type (TaggedSession/`SessionHandle`). Android
     // lint would otherwise fail on `androidx.annotation.RequiresApi`.
-    implementation("androidx.annotation:annotation:1.9.1")
+    implementation("androidx.annotation:annotation:1.11.0")
     // JNA must come from the **AAR**, not the default JAR. The JAR ships
     // desktop dispatch libraries only (darwin/win32/aix); the AAR ships
     // `lib/arm64-v8a/libjnidispatch.so` plus the Android-specific Java code.
