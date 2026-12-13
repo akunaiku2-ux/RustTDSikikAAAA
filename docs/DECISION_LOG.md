@@ -1733,3 +1733,53 @@ a guess would not have.
 
 **Verified:** run `49120485114` — 6/6 green, Rust **342**, Kotlin **47**,
 `package: app.tgcloud.drive.agent`, with `main` fully merged into the branch.
+
+## D-056 — The first live upload worked, and the phone exposed two wiring bugs
+
+**Date:** 2026-12-14 · **Phase:** F10 · **Evidence:** device report R15
+
+The round trip ran on the phone, in `TGVault_TEST`:
+
+```
+Upload verified: 205458 B sent, 205458 B back, sha256 cd22ea9a001a on both sides, message 18
+```
+
+Equal bytes, equal digests, a real message id. This is the first time this app has
+uploaded a file to Telegram and read it back, and the check is the bytes — not an
+`Ok` from the upload call. `sha256 cd22ea9a001a` was computed twice, once in Kotlin
+over the sealed file and once in Rust over the received buffer.
+
+Two things broke in the same session, and both are wiring, not crypto:
+
+**1. Choosing a channel threw the app back to "Signed in".** `showHome` and
+`showPicker` were `remember`, not `rememberSaveable`. Android destroys a
+backgrounded activity as a matter of routine; the picker's state died with it, the
+restored composition fell through to the login screen, and the session was still
+open the whole time. Fixed by `rememberSaveable` — and the *choice* now lives in
+`UploadTargetStore` (SharedPreferences), because the channel has to outlive the
+process too, not only the activity.
+
+**Storing `access_hash` does not break the memory-only rule.** That rule exists
+because a hash belongs to a login. `UploadTargetStore` therefore records the
+account the hash was fetched under and refuses to restore it for a different one,
+and `consume` clears the record on the way out: a target that survived the process
+is used once and then re-fetched. A stale hash can cost one failed call that says
+"pick the channel again"; it cannot upload to the wrong place.
+
+**2. Closing the app asked for a login code while a session sat in the database.**
+`SessionChoice.decide` refused whenever the placeholder row was present alongside a
+real id — a rule I wrote in D-049 to avoid "guessing". The phone had exactly that
+pair (`6137268747, local-default`), so `ensureSession` returned null and the login
+screen appeared. That refusal protected nothing: the placeholder cannot be opened
+at all. The rule is now "exactly one *distinct real* id is restored", and the
+restore path reports why it failed instead of silently showing sign-in.
+
+Two of the new tests failed first time and both were right: a duplicated id read
+as two accounts (`distinct()` added), and the old `placeholderPlusARealAccount`
+test still asserted the behaviour that caused this report — that test was rewritten,
+with the device evidence in its comment.
+
+**Verified:** run `49147711164` — 6/6 green, Rust **342**, Kotlin **47 → 52**.
+**Not yet verified on the phone:** whether the picker now survives a genuine
+process death, and whether a cold start reaches the signed-in screen. Both need
+the new APK installed and the app backgrounded until Android kills it.
