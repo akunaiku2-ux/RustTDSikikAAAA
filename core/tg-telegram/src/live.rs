@@ -173,7 +173,7 @@ impl PostableChannel {
                     // `PeerId::bot_api_id()` is the bare positive id we need;
                     // the `-100` prefix is a Bot-API convention applied by callers.
                     id: peer_bare_id(r.id)?,
-                    access_hash: peer_auth_hash(r.auth)?,
+                    access_hash: peer_auth_hash(r.auth),
                     title: channel.title().to_string(),
                 })
             }
@@ -184,18 +184,23 @@ impl PostableChannel {
     }
 }
 
-/// Bare positive id from a `PeerId`, or `None` for peers that are not channels.
+/// The bare positive id behind a `PeerId`, or `None` for non-channel peers.
+///
+/// `PeerId::bare_id()` and `PeerId::kind()` are the documented accessors
+/// (grammers-session 0.12 `peer.rs`); the `-100` prefix is a Bot-API convention
+/// applied by callers, so the number stored here is the bare channel id.
 fn peer_bare_id(id: grammers_client::session::types::PeerId) -> Option<i64> {
-    // `ChannelId` is the only variant a `Peer::Channel` can hold.
-    match id {
-        grammers_client::session::types::PeerId::Channel(c) => Some(c.0),
+    use grammers_client::session::types::PeerKind;
+    match id.kind() {
+        PeerKind::Channel => id.bare_id(),
         _ => None,
     }
 }
 
-/// The numeric `access_hash` behind a `PeerAuth`.
-fn peer_auth_hash(auth: grammers_client::session::types::PeerAuth) -> Option<i64> {
-    Some(auth.hash())
+/// The numeric `access_hash` behind a `PeerAuth` (never optional: `PeerAuth` is a
+/// non-optional wrapper around the i64 hash).
+fn peer_auth_hash(auth: grammers_client::session::types::PeerAuth) -> i64 {
+    auth.hash()
 }
 
 impl PostTarget {
