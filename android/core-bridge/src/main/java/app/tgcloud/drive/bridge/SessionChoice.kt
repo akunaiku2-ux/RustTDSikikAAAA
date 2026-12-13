@@ -26,7 +26,10 @@ sealed interface SessionChoice {
 
     companion object {
         fun decide(stored: List<String>, placeholder: String): SessionChoice {
-            val candidates = stored.filter { it != placeholder }
+            // `distinct()`: the same id stored twice is one account, not two.
+            // Without it a duplicated row reads as "several accounts, must be
+            // chosen" and the app refuses to restore a session it owns.
+            val candidates = stored.filter { it != placeholder }.distinct()
             return when {
                 candidates.isEmpty() -> Fresh
                 candidates.size == 1 -> Open(candidates.single())
