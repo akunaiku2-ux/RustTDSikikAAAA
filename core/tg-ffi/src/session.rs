@@ -268,6 +268,43 @@ impl SessionHandle {
     }
 
     /// Step 3: submit the 2FA password.
+    /// Move the live session to its real Telegram account id.
+    ///
+    /// `open_session_at` stores the session under a caller-chosen id *before*
+    /// login, because the Telegram id is not known until the sign-in completes.
+    /// Left alone that placeholder is what the user sees ("Stored session rows:
+    /// local-default") and what a second account would collide with.
+    ///
+    /// **The sealed bytes are not moved.** The account id is the AAD of the
+    /// sealed frame (`session_aad` = `"tg-session:<id>"`), so copying a blob to
+    /// another id makes it fail authentication — that protection is correct.
+    /// Instead the snapshot this live session already holds is sealed again
+    /// under the real id, and only then is the old row removed.
+    ///
+    /// Call after a successful sign-in, with the id the client returned. The
+    /// sealed row is written under `to`; the caller's next launch opens `to`.
+    pub fn adopt_account_id(
+        &self,
+        db_path: String,
+        keys: SessionKeys,
+        from: String,
+        to: String,
+    ) -> Result<String, BridgeError> {
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return Err(BridgeError::InvalidArgument {
+                reason: "account ids must not be empty".into(),
+            });
+        }
+        self.with_live(|live| {
+            let snapshot = live.session.current_snapshot().map_err(storage)?;
+            let vault = keys.vault(&db_path, &from)?;
+            vault
+                .restash(&from, &to, &snapshot, tg_telegram::unix_now_ms())
+                .map_err(storage)?;
+            Ok(to.clone())
+        })
+    }
+
     pub fn submit_password(&self, password: String) -> Result<LoginStepResult, BridgeError> {
         self.with_live(|live| {
             match live
@@ -422,6 +459,143 @@ impl SessionHandle {
         }
     }
 
+    /// Upload one sealed file, fetch it back, and compare the bytes.
+    ///
+    /// This is the only function in the bridge that proves an upload worked. An
+    /// `Ok` from `upload_file` means Telegram accepted the request; it says
+    /// nothing about whether the bytes arrived intact. So this sends, reads the
+    /// posted document back, and reports both SHA-256 digests and whether they
+    /// match — numbers the caller can check, not a boolean to trust.
+    ///
+    /// `plaintext_sha256` is the digest of the *original* file; the caller knows
+    /// it before sealing. The comparison is: does the document Telegram stored
+    /// hash to the same value as the sealed file on disk?
+    pub fn verify_upload_round_trip(
+        &self,
+        request: UploadRequest,
+        local_sealed_sha256: String,
+    ) -> Result<RoundTrip, BridgeError> {
+        self.with_live(|live| {
+            let mut manifest = if request.manifest_json.trim().is_empty() {
+                upload::plan_upload(
+                    &request.name,
+                    &request.sealed_path,
+                    request.part_bytes_or_default(),
+                )?
+            } else {
+                upload::manifest_from_json(&request.manifest_json)?
+            };
+
+            let client = GrammersClient::from_client(
+                live.login.client().clone(),
+                tg_telegram::PostTarget {
+                    channel_id: request.target.channel_id,
+                    access_hash: request.target.access_hash,
+                },
+            );
+
+            // 1. Send (plain drive: no retries here, this is a verification call).
+            // `drive` records the message id **on the manifest it is given**. Passing
+            // `&mut manifest.clone()` — as this did at first — sends the parts and
+            // then throws the ids away, so the fetch-back below would look up
+            // message 0. The clone was invisible because the upload still succeeded:
+            // an `Ok` with no ids is exactly the kind of "success" this whole
+            // function exists to distrust.
+            let outcome = live.runtime.block_on(upload::drive(
+                &client,
+                &mut manifest,
+                tg_core_types::ChannelId(request.target.channel_id),
+                &request.sealed_path,
+                request.max_parts.max(64),
+            ));
+            if let Err(e) = outcome {
+                return Ok(RoundTrip::failed(format!("upload failed: {e}"), "", "", 0));
+            }
+            let status = upload::status_of(&manifest);
+            let message_id = match manifest.parts.first().and_then(|p| p.message) {
+                Some(id) => id,
+                None => {
+                    return Ok(RoundTrip::failed(
+                        "upload produced no message id".into(),
+                        "",
+                        "",
+                        0,
+                    ))
+                }
+            };
+
+            // 2. Fetch it back.
+            let remote = match live
+                .runtime
+                .block_on(client.download_posted_document(message_id as i32))
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    return Ok(RoundTrip::failed(
+                        format!("upload succeeded but download failed: {}", e.message),
+                        &local_sealed_sha256,
+                        "",
+                        0,
+                    ))
+                }
+            };
+
+            // 3. Compare. The digest is computed here, over the bytes actually
+            //    received, and compared with the file on disk.
+            let remote_sha = sha256_hex(&remote);
+            let matches = remote_sha.eq_ignore_ascii_case(&local_sealed_sha256);
+            Ok(RoundTrip {
+                ok: matches,
+                bytes_uploaded: status.uploaded_bytes,
+                bytes_downloaded: remote.len() as u64,
+                local_sha256: local_sealed_sha256,
+                remote_sha256: remote_sha,
+                message_id,
+                detail: if matches {
+                    "bytes match: the document Telegram stored is identical to the sealed file"
+                        .into()
+                } else {
+                    "MISMATCH: the document Telegram stored differs from the sealed file".into()
+                },
+            })
+        })
+    }
+
+    /// Channels this account can post to, for the upload target picker.
+    ///
+    /// A `PostTarget` needs `(channel_id, access_hash)`; neither can be invented,
+    /// so this is the only way the app can learn them. Read-only: listing
+    /// dialogs changes nothing on the account.
+    ///
+    /// Bounded on the Rust side (200 dialogs). Returns an error rather than an
+    /// empty list when the call fails, so "nothing to choose" and "could not
+    /// ask Telegram" never look the same in the UI.
+    pub fn list_channels(&self) -> Result<Vec<ChannelChoice>, BridgeError> {
+        self.with_live(|live| {
+            let client = GrammersClient::from_client(
+                live.login.client().clone(),
+                tg_telegram::PostTarget {
+                    channel_id: 0,
+                    access_hash: 0,
+                },
+            );
+            let channels = live
+                .runtime
+                .block_on(client.list_postable_channels())
+                .map_err(|e| BridgeError::Storage {
+                    reason: format!("could not list channels: {}", e.message),
+                })?;
+            Ok(channels
+                .into_iter()
+                .map(|c| ChannelChoice {
+                    channel_id: c.id,
+                    access_hash: c.access_hash,
+                    title: c.title,
+                })
+                .collect())
+        })
+    }
+
     /// The manifest JSON for an upload in progress, so the caller can persist it
     /// between calls (and across app restarts).
     ///
@@ -465,6 +639,53 @@ impl SessionHandle {
 pub struct UploadTarget {
     pub channel_id: i64,
     pub access_hash: i64,
+}
+
+/// The result of a full upload → download → compare cycle.
+///
+/// `ok` is true only when the digest of the bytes Telegram returned equals the
+/// digest of the sealed file on disk. Every field is a measurement.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoundTrip {
+    pub ok: bool,
+    pub bytes_uploaded: u64,
+    pub bytes_downloaded: u64,
+    pub local_sha256: String,
+    pub remote_sha256: String,
+    pub message_id: i64,
+    pub detail: String,
+}
+
+impl RoundTrip {
+    fn failed(detail: String, local: &str, remote: &str, message_id: i64) -> Self {
+        Self {
+            ok: false,
+            bytes_uploaded: 0,
+            bytes_downloaded: 0,
+            local_sha256: local.to_string(),
+            remote_sha256: remote.to_string(),
+            message_id,
+            detail,
+        }
+    }
+}
+
+/// Lowercase hex SHA-256 of a buffer. Local to the bridge so the report cannot
+/// drift from the comparison it is describing.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(bytes);
+    format!("{:x}", h.finalize())
+}
+
+/// One channel the account can upload to. Ids only plus the title Telegram
+/// shows; no usernames, no phone numbers, no member lists.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChannelChoice {
+    pub channel_id: i64,
+    pub access_hash: i64,
+    pub title: String,
 }
 
 /// Everything one upload call needs, as a record.
@@ -1023,5 +1244,89 @@ mod tests {
                 panic!("blank account id was accepted");
             }
         }
+    }
+    #[test]
+    fn copying_sealed_bytes_to_another_id_must_fail_authentication() {
+        // This is the reason the fix is *not* a row rename. The account id is the
+        // AAD of the frame, so a blob moved to another id must not open. Pinned
+        // as a test so nobody "simplifies" the fix back into a rename.
+        let dir = std::env::temp_dir().join(format!("tgffi-aad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("aad.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&db);
+
+        let keys = SessionKeys {
+            api_id: 12345,
+            api_hash: "0123456789abcdef0123456789abcdef".into(),
+            seal_key: vec![5u8; 32],
+        };
+        let placeholder = keys.vault(&db, "local-default").unwrap();
+        placeholder
+            .store(
+                &tg_telegram::SessionSnapshot::from_default_session_data(),
+                1_000,
+            )
+            .unwrap();
+
+        // Steal the sealed bytes into another account's row, exactly what a
+        // "rename" does.
+        let bytes = {
+            let conn = open_store(&db).unwrap();
+            let store = tg_telegram::SessionStore::new(&conn).unwrap();
+            store.get("local-default").unwrap().unwrap()
+        };
+        {
+            let conn = open_store(&db).unwrap();
+            let store = tg_telegram::SessionStore::new(&conn).unwrap();
+            store
+                .put("6137268747", &tg_telegram::SealedSession::new(bytes), 1_000)
+                .unwrap();
+        }
+
+        let real = keys.vault(&db, "6137268747").unwrap();
+        assert!(
+            real.load().is_err(),
+            "a sealed session must not open under a different account id"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restashing_under_the_real_id_keeps_the_session_readable() {
+        // The correct path: re-seal the snapshot the live session holds under the
+        // real id, then drop the placeholder row.
+        let dir = std::env::temp_dir().join(format!("tgffi-restash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("restash.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&db);
+
+        let keys = SessionKeys {
+            api_id: 12345,
+            api_hash: "0123456789abcdef0123456789abcdef".into(),
+            seal_key: vec![6u8; 32],
+        };
+        let snapshot = tg_telegram::SessionSnapshot::from_default_session_data();
+        let placeholder = keys.vault(&db, "local-default").unwrap();
+        placeholder.store(&snapshot, 1_000).unwrap();
+        let readable = placeholder.load().unwrap();
+        assert!(readable.is_some());
+
+        // What a live session does after a successful sign-in.
+        placeholder
+            .restash("local-default", "6137268747", &snapshot, 2_000)
+            .expect("restash succeeds");
+
+        let real = keys.vault(&db, "6137268747").unwrap();
+        assert!(
+            real.load().unwrap().is_some(),
+            "the session must still open under the real id"
+        );
+        let old = keys.vault(&db, "local-default").unwrap();
+        assert_eq!(
+            old.status().unwrap(),
+            tg_telegram::SessionLookup::Missing,
+            "the placeholder row is gone, not duplicated"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

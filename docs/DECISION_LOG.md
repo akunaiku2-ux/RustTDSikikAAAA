@@ -1139,3 +1139,557 @@ never held in UI state after the response.
 `TG_API_ID`/`TG_API_HASH` secret set, this APK refuses sign-in by design. The
 first real sign-in happens when those secrets exist. Nothing in this change has
 contacted Telegram.
+
+## D-045 · Accepting the APK risk, and making the APK installable at all
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F9 · **Label:** `[HASIL-CI]`
+
+**Decision (the user's, explicitly):** ship the APK with `api_hash` compiled in.
+The artifact is readable by anyone signed into GitHub, and this repository is
+public. Measured, not assumed:
+
+| Probe | Result |
+|---|---|
+| artifact metadata, no token | **HTTP 200** |
+| artifact zip, no token | **HTTP 302** → `blob.core.windows.net` |
+| bytes reaching an anonymous client | **not proven** (host unreachable from the sandbox) |
+
+So the exposure is real but unquantified, and it is accepted for personal use.
+`api_hash` is an application identity, not the account password; the blast
+radius is this app's rate limits. **If the APK is ever shared, this decision must
+be revisited** — D-046 (typing the hash in the app) is the fix at that point.
+
+**The problem this uncovered, which mattered more.** Measuring the signing
+certificate showed it *changes on every run*:
+
+| Run | Certificate SHA-256 |
+|---|---|
+| `49079485634` | `e728e25e…49532a0` |
+| `49079917851` | `012aa8db…7b8210c` |
+| `49080998969` | `53836035…67b2c3c` |
+
+Every GitHub runner creates its own debug keystore. Android therefore refuses to
+install a new build over the previous one — "App not installed" — and the fix a
+user reaches for (uninstall, then install) **deletes the Telegram session**, i.e.
+the exact thing this phase was built to create. The APK was not updatable.
+
+**The fix is a package name, not a keystore.** A committed keystore would mean
+committing a signing key — a credential in a public repository, the same mistake
+in a worse place. Instead the debug build gets `applicationIdSuffix = ".agent"`
+applied **in CI only** (so local builds keep the plain id):
+
+```
+package: app.tgcloud.drive.agent     ← read from the APK with aapt2
+```
+
+It installs *beside* the old app. The old app is uninstalled by the user, if at
+all, once the new one is proven on the device. No session is destroyed by an
+install.
+
+**Three of my own failures on the way, all recorded because they cost runs:**
+
+1. A Python heredoc inside `run: |` was placed at **column 0**, which ends the
+   YAML block scalar. Run `49080395922` produced **zero jobs** — the workflow
+   did not parse. Replaced with `sed`; a local indentation checker now guards it.
+2. `zipalign -v` prints ~1000 lines, which pushed the certificate and the
+   summary table out of the **200-line tail** that `ci-report.md` publishes. The
+   evidence existed and was unreadable. Now: `zipalign` without `-v`, and a small
+   dedicated `verify-summary.log` so the evidence cannot be buried by its own log.
+3. A `grep` probe with no match, under `set -euo pipefail`, failed the whole
+   **report** job (run `49076204388`). A probe that finds nothing must not be
+   able to blind the monitoring.
+
+**Verified:** run `49080998969` — 6/6 green, `app: credentials apiId=set
+apiHashLength=32`, package `app.tgcloud.drive.agent` read from the APK, Rust
+**335**, Kotlin **26**, APK **24,632,626 B**.
+
+**Not verified:** installation on a phone, and sign-in. No device claim.
+
+## D-046 · The cleanup button worked. It deleted a real session.
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**What the device showed, in time order.** Two screenshots were sent out of
+order and the first reading of them was wrong. The clock in the status bar is
+the tie-breaker:
+
+| Time | Screen | Meaning |
+|---|---|---|
+| 14:39 (`R3`) | `Rust core: ready — … · **1 session(s)**`, then `Removed 1 row(s).` | a session row existed, and the button deleted it |
+| 14:40 (`R2`) | `Rust core: ready — … · **0 session(s)**` | the count is now correct: the row is gone |
+
+So D-040's cleanup button **works** — `Removed 1 row(s)` came from
+`CoreBridge.forgetSession`, and the stored-session list was empty afterwards. It
+is confirmed on the device by this evidence. `[PERANGKAT]`
+
+**The uncomfortable part: the row it deleted was a real sign-in.** `1 session(s)`
+after signing in is exactly the count a *successful* login produces:
+`submit_password` → `flush(live)` → `SessionStore::put()` → one row in
+`tg_sessions`. The button's label says "a row from the old self-test bug … is not
+a real login" — after D-044 wired live sign-in, that sentence stopped being true.
+The user pressed it, correctly following the label, and the session was deleted.
+
+**This is the same class of bug as D-040, inverted.** D-040 was "a diagnostic
+changes the state it measures". This one is "a diagnostic *labels* a live session
+as debris". Both come from the cleanup path being written when the only rows in
+that table could be debris.
+
+**Also confirmed by the same screenshots** (they are larger than the previous
+device evidence and agree with each other):
+
+```
+TGCE: 4 record(s), 200650 B sealed, 65552 B read for a 512 B range — matches
+Recovery: 1 object(s), 65536 B recovered — matches
+HTTP video/mp4 · port 40863/42063 · 307200 B · two ranges match (seek works)
+Decrypt: 96 record(s), 6291456 B written — bytes match plaintext
+```
+
+The HTTP port differs between the two runs (40863 → 42063), which is correct:
+the loopback server binds an ephemeral port per session.
+
+**Fixes, in priority order:**
+
+1. **Never delete without asking which row.** The button must show the account
+   id(s) and require a confirmation naming them, not a single tap.
+2. **Do not call a row debris.** The explanatory sentence is replaced by what
+   the row is: a stored session. The D-040 cleanup applies to ids the current
+   build wrote; anything else is a session.
+3. **Sign in first, then clean up** — the order the user did it in was fine; the
+   label was what lied.
+4. A failed count read must not print `0` (done in run `49083196410`, Kotlin 26 →
+   **27**: `aFailedCount_neverLooksLikeZero`). This is defensive, not the cause
+   of the `0` in `R2` — that `0` was a true measurement.
+
+**Not yet done:** items 1–3. The user must sign in again to have a session at
+all; the row is gone.
+
+## D-047 · Live sign-in is real — and the app forgets it on every launch
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**First: live sign-in works on a real account.** `[PERANGKAT]`
+
+```
+Signed in
+Account 6137268747 is connected.
+```
+
+That is a real Telegram account id returned by the client after a real login,
+with `api_id`/`api_hash` supplied as build inputs (D-044). Everything this phase
+was wired for is now demonstrated end to end on the device, not in a test.
+
+The diagnostics screen run immediately after confirms the core side:
+
+```
+Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) · native: loaded
+```
+
+**Three defects, in order of how much they cost the user.**
+
+### 1. The cleanup button still called a live session "debris" (D-046 continued)
+
+`Stored session rows: local-default` + *"A row from the old self-test bug is not
+a real login and can be removed."* — shown while a real account was signed in
+and its session was live in that very table. The label was written when only
+debris could be there. **Fixed**: the wording now says these are stored Telegram
+sessions whose removal signs the account out, and `local-default` is the only id
+that can be debris.
+
+### 2. One tap deleted a session. Now two, and the second names it
+
+```kotlin
+if (!confirmRemove) { accountsNote = "Tap again to delete: ${ids} — each is a stored login."; return@Button }
+```
+The button label changes to `Confirm: delete N session(s)`. A destructive action
+that cannot show what it is about to destroy must not be one tap.
+
+### 3. The app never restored a session, so every cold start demanded a password
+
+`isAuthorized()` returns `false` unless a handle is already in memory, and
+nothing called `ensureSession` at launch — only the "Continue" button did. The
+sealed session was on disk and unused. **Fixed**: `LoginScreen` now runs a
+`LaunchedEffect` that lists stored ids, opens the row this build wrote, checks
+`isAuthorized()`, and shows `Signed in` without asking for anything.
+
+### The design flaw this exposes, not yet fixed
+
+**The session's account id is `local-default`, not `6137268747`.** `open_session_at`
+takes the account id from the caller *before* login, when it cannot know it, so
+the row is stored under a placeholder. Consequences:
+
+- the id in the UI (returned by the client) and the key in `tg_sessions` differ;
+- a second account would collide with the first;
+- a "remove this row" list shows a placeholder instead of a number.
+
+A correct design renames the row to the real account id after success
+(`submit_login_code`/`submit_password` already receive the `user`), or keys the
+row by a random local UUID and records the Telegram id separately. **Neither is
+done here**; changing the storage key of a live session needs a migration and a
+test that the session still opens afterwards.
+
+**Verified:** run `49084522016` — 6/6 green, Rust **335**, Kotlin **27**, package
+`app.tgcloud.drive.agent`, APK 24,632,626 B.
+
+**Not verified:** relaunching the app and seeing `Signed in` without a login —
+that needs the phone. The code path is tested only in the sense that it compiles
+and the build is green.
+
+## D-048 · The account id is not a label — it is the AAD
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[HASIL-CI]`
+
+**The problem.** A signed-in session was stored under `local-default` instead of
+the Telegram id (`6137268747`). `open_session_at` takes the id from the caller
+*before* login, when the real id cannot be known yet. Consequences: the UI shows
+a placeholder, and a second account would collide with the first.
+
+**My first fix was wrong, and a test caught it before a device did.**
+
+I wrote `SessionStore::rename(from, to)` — move the row, keep the bytes — after
+reading `SessionVault::new(conn, SealKey, account_id)` and concluding the id was
+"just a label". It is not:
+
+```rust
+// seal.rs
+pub fn session_aad(account_id: &str) -> Vec<u8>   // "tg-session:<id>"
+let frame = seal_frame(&self.key, &session_aad(&self.account_id), &plaintext)?;
+```
+
+The account id is the **associated data** of the sealed frame. Moving the bytes
+to another id makes them fail authentication, which is the protection working as
+designed: a blob copied into another account's row must not open. The test failed
+with exactly that:
+
+```
+called `Result::unwrap()` on an `Err` value: Integrity("sealed frame failed authentication")
+```
+
+Had I shipped the rename, the session would have been deleted and unreadable —
+on the user's phone, after a real login.
+
+**The correct fix: re-seal, then drop the old row.**
+
+`SessionVault::restash(from, to, snapshot, now_ms)` seals the snapshot the live
+session already holds under the new AAD, writes it, and only then deletes `from`.
+A failure at any step leaves the old row readable. The FFI exposes it as
+`SessionHandle::adopt_account_id(db, keys, from, to)`, because only the handle can
+reach the live snapshot — a free function would have needed the snapshot to cross
+the bridge, which is session bytes and must not.
+
+**Two tests now pin both halves of the truth:**
+
+| Test | Assertion |
+|---|---|
+| `copying_sealed_bytes_to_another_id_must_fail_authentication` | a "rename" must **fail** — this is why the fix is not a rename |
+| `restashing_under_the_real_id_keeps_the_session_readable` | the re-seal path opens under the new id and the placeholder row is gone |
+
+**Also fixed while here:** `SessionStore::rename` deleted entirely; `CoreBridge`
+remembers the keys the session was opened with (`pendingKeys`, memory only) so it
+can re-seal; `adoptAccountId` is called on both success paths; and at launch, if
+exactly one stored id is not the placeholder, that row is adopted back — so a
+restored session is found rather than re-created. Two or more ids means a choice
+the UI must present, so nothing is guessed.
+
+**Verified:** run `49086694357` — 6/6 green, Rust **335 → 340**, Kotlin **27**,
+package `app.tgcloud.drive.agent`.
+
+**Not verified:** adoption on the device. The row on the phone is still
+`local-default`; it becomes the real id only on the next sign-in with this build.
+
+## D-049 · The real account id, confirmed on the device
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**D-048 is proven on hardware, not just in CI:**
+
+```
+Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) · native: loaded
+Stored session rows: 6137268747
+```
+
+The row that read `local-default` now carries the real Telegram id. All five
+self-tests still pass after the re-seal (TGCE 4 records / 200,650 B sealed /
+65,552 B for a 512 B range; recovery 65,536 B; HTTP mp4 307,200 B, port 42887
+this run; decrypt 96 records / 6,291,456 B) — which matters, because a re-seal
+that corrupted the session would be invisible until the next login.
+
+**A gap the success exposed.** The launch path adopted a stored id only when
+*exactly one* non-placeholder id existed. Two situations fell through it:
+
+| Stored | Old behaviour | Why it is wrong |
+|---|---|---|
+| `local-default` + `6137268747` | open the placeholder | restores debris, hides that a real row exists |
+| `6137268747` + `555000111` | open the placeholder | a coin flip over whose messages to show |
+
+Neither is theoretical: the first is exactly the state a device is in between
+D-046 and D-048. The decision is now a pure function, `SessionChoice`, so the
+dangerous cases are **unit-tested** instead of hoped for:
+
+```kotlin
+SessionChoice.decide(stored, placeholder) =
+  Fresh | Open(id) | Refuse(reason)
+```
+
+Six tests pin it, including that a refusal contains account ids (already public
+on the diagnostics screen) and never mentions the seal key or the blob.
+
+**Verified:** run `49088798389` — 6/6 green, Rust **340**, Kotlin **27 → 33**,
+`SessionChoiceTest` 6 cases executed.
+
+**Still not verified:** a cold restart showing `Signed in` without a login (the
+`LaunchedEffect` restore), and any live Telegram upload/download. Those are the
+next device checks.
+
+## D-050 · Cold start restores the session — proven on the device
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+The app was closed completely (gone from the background stack, not paused) and
+reopened:
+
+```
+Signed in
+Account 6137268747 is connected.
+```
+
+**No login code, no phone number, no password.** The sealed session was read from
+`tg_sessions`, unsealed with the Keystore key, and the client came up authorized.
+This is the `LaunchedEffect` restore working on hardware — the part that had only
+ever been green in CI.
+
+It also confirms the whole chain underneath it: `storedAccountIds` found
+`6137268747` (D-048), `SessionChoice` opened exactly one candidate instead of
+refusing (D-049), the AAD bound to the *real* id unsealed correctly after the
+re-seal, and `isAuthorized()` agreed with the client rather than in-memory state.
+
+**The defect the success exposed.** The signed-in screen still showed a greyed
+**Continue** button. The form's *field* was hidden behind
+`when (if (ui.accountId != null) null else ui.step)`, but the submit button sat
+outside that check — so a leftover form offered to start a second login over a
+working session. Fixed: the button is inside the same `accountId == null` check.
+
+This is the same shape as the other defects in this phase: the screen showed the
+right words while its controls still belonged to the previous state.
+
+**Verified:** run `49089994661` — 6/6 green, Rust **340**, Kotlin **33**.
+
+**The remaining unknown is now one thing:** no byte has been sent to or fetched
+from Telegram. Every claim about upload, download and the archive layout is still
+untested against the real service.
+
+## D-051 · Choosing an upload target: read the crate, do not guess
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F10 · **Label:** `[HASIL-CI]`
+
+**The blocker this phase started with.** `SessionHandle::upload_file` was complete
+all the way down to grammers, but a `PostTarget` is `(channel_id, access_hash)`
+and **neither can be invented** — Telegram issues both. Nothing in the codebase
+could obtain them, so no upload could ever have been attempted. `PostTarget::to_peer`
+is also hard-wired to `PeerId::channel_unchecked`, so Saved Messages (a user peer)
+was not reachable either.
+
+**What was added:** `GrammersClient::list_postable_channels()` +
+`SessionHandle::list_channels() -> Vec<ChannelChoice{channel_id, access_hash, title}>`
+— read-only, bounded to 200 dialogs, channels only. The UI gets a picker; the
+user picks; nothing is guessed.
+
+**How the shapes were established, and the four wrong guesses it took.**
+
+The grammers 0.12 source was not available offline (the GitHub mirror stops at
+v0.8.0; 0.12 lives on Codeberg, unreachable here). Guessing produced four
+consecutive red builds:
+
+| Guess | Compiler said |
+|---|---|
+| `dialog.chat()` | no method `chat` on `Dialog` |
+| `PeerId::Channel(c)` | no associated item `Channel` on `PeerId` |
+| `c.access_hash` is `i64` | it was `Option<i64>` |
+| `#[derive(Copy)]` on a struct with `String` | `Copy` cannot be implemented |
+
+The fix was to stop guessing: a CI step now prints the crate source that cargo
+already has on the runner —
+
+```sh
+grep -nE "pub fn |pub struct Channel" ~/.cargo/registry/src/*/grammers-client-0.12.0/src/peer/dialog.rs
+```
+
+— which answered everything at once, and is now a permanent, cheap diagnostic.
+The real shapes:
+
+```rust
+dialog.peer                     // public field: Peer
+Peer::Channel(channel)          // broadcast channels AND megagroups
+dialog.peer_ref() -> PeerRef    // already carries the auth
+PeerId::bare_id() -> Option<i64>
+PeerKind::Channel               // how to tell a channel from a group
+PeerAuth::hash() -> i64         // not Option
+```
+
+**Two of my own bugs on the way, both self-inflicted:** a `PostableChannel`
+definition inserted in the middle of `PostTarget`, leaving its `derive` attached
+to the wrong struct (five E0119s), and a duplicate `PostTarget` from the same
+edit. Both were found by reading the error, not by luck.
+
+**Verified:** run `49093305918` — 6/6 green, Rust **340**, Kotlin **33**.
+
+**Still not verified:** the picker with real dialogs. `list_postable_channels`
+has never run against Telegram; it compiles, and that is all that can be said
+until the phone asks for the list.
+
+## D-052 · The channel picker: three states, because two of them look alike
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F10 · **Label:** `[HASIL-CI]`
+
+**What was built.** `ChannelPickerScreen` asks `CoreBridge.listChannels()` when it
+opens, lists what Telegram returns as buttons, and remembers the choice in
+`CoreBridge.uploadTarget`. Reachable from the signed-in screen ("Choose upload
+channel").
+
+**The design decision that matters: `NotAsked` / `Failed` / `Loaded` are three
+states, not one.**
+
+```kotlin
+sealed interface ChannelListState {
+    data object NotAsked : ChannelListState
+    data class Failed(val reason: String) : ChannelListState
+    data class Loaded(val titles: List<String>) : ChannelListState
+}
+```
+
+A screen that only branches on `isEmpty()` cannot tell "you have no channels"
+from "Telegram refused to answer" from "nobody asked yet", and all three would
+render the same empty list. This is the same mistake as `0 session(s)` (D-040) in
+a new place: a marker that cannot distinguish a measured zero from a failed
+measurement.
+
+**Errors are sentences, and the raw RPC name never reaches the user**
+(`describeListFailure`, five tests): `FLOOD_WAIT` → "rate-limiting",
+`AUTH_KEY_UNREGISTERED` → "sign in again", and the test asserts the identifier
+itself is absent from the output.
+
+**The target is memory-only, on purpose.** An `access_hash` is bound to the
+session that obtained it; persisting one and reusing it after re-login fails in a
+way that looks like a permissions bug. `CoreBridge.uploadTarget` is `@Volatile`
+and never written to disk. After signing in again the user re-picks — which is
+honest, and is what the next phase will smooth over.
+
+**Verified:** run `49100566654` — 6/6 green, Rust **340**, Kotlin **33 → 38**
+(`ChannelPickerTextTest` 5 cases executed).
+
+**Not verified:** the list itself. `list_channels` has still never run against
+Telegram. If `iter_dialogs` needs a larger limit, or if megagroups arrive as
+`PeerKind::Group` rather than `Channel`, the picker will show "Telegram returned
+no channels" — which is why that state names the cause instead of showing a blank
+screen.
+
+## D-053 · The writer resurrected the placeholder row
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[PERANGKAT]`
+
+**First: the channel list works.** 10 real channels, real names, fetched from
+Telegram on the phone. The first network call in this project other than sign-in
+succeeded, and `iter_dialogs` behaved as the crate source said it would.
+
+```
+Choose a channel
+10 channel(s) available:
+TeleDrive BK_SAM_A07 · TeleDrive · TGVault_TEST · TGVault_TEST2 · TG Cloud Vault
+Sikik_AAAAA · TeleDrive LAP_NABILA · TeleDrive BackUpXiaomek · TeleDrive XIXI
+TeleDrive FILM
+```
+
+**And then the diagnostics screen showed the damage I had caused:**
+
+```
+Rust core: ready — … · 2 session(s) · native: loaded
+Stored session rows: 6137268747, local-default
+```
+
+`local-default` came back after D-048 had removed it. Cause, read from the code:
+
+```rust
+// vault.rs, before the fix
+pub fn writer(&self, now_ms: u64) -> Arc<SnapshotWriter> {
+    let account_id = self.account_id.clone();   // CAPTURED ONCE
+    Arc::new(move |snapshot| { /* writes to that copy forever */ })
+}
+```
+
+1. `open_session_at(…, "local-default")` → `writer()` captures `"local-default"`.
+2. Sign-in returns `6137268747`; `restash` moves the row and deletes the old one.
+3. **The writer still holds `"local-default"`.**
+4. The next flush — `onStop`, or any `cache_peer` from listing dialogs — writes
+   the placeholder row **back**.
+
+So the fix was a fix for *reading*, and the writing path undid it. Worse, the
+symptom (`2 session(s)`) was only visible because the count is read from the
+database rather than from memory; a marker that copied state would have shown
+`1` and been wrong.
+
+**The fix:** `SessionVault::account_id` is `Arc<Mutex<String>>`, `writer()`
+shares that cell instead of copying it, and `restash` switches the cell after the
+new row is written. Every `store`/`load`/`delete`/`status` reads the current id.
+
+**The test that proves it, and that it bites.** `a_flush_after_adoption_writes_
+the_real_id_not_the_placeholder` obtains a writer *before* adoption, adopts, then
+flushes — exactly the device sequence. To check the test is not decorative I put
+the bug back on purpose (commit `ae52464`) and CI went red; the fix was restored
+and CI went green again (`3503a27`). Twelve hours of this project have been lost
+to tests that only agreed with the code; this one disagrees when the code is wrong.
+
+**Verified:** run `49104510578` — 6/6 green, Rust **340 → 341**, Kotlin **38**.
+
+**On the phone right now:** two rows exist. `local-default` is the debris this bug
+wrote; `6137268747` is the real session. The cleanup button is the correct tool —
+and it now names the rows and asks for a second tap (D-047), which is why this
+one can be deleted safely.
+
+## D-054 — The first live upload is a byte check, not a status code
+
+**Date:** 2026-12-13 · **Phase:** F10
+
+The whole point of this drive is "the file you get back is the file you put in".
+A Telegram upload that returns `Ok` proves one thing: the server accepted the
+request. It proves nothing about the bytes — a truncated send, a mixed-up offset,
+or a decrypt that reads the wrong window all return `Ok` too. The project rule
+since F6 has been that a crypto path is unproven until the bytes are compared;
+this is the same rule applied to the live network.
+
+**What was built.** `SessionHandle::verify_upload_round_trip` in `tg-ffi` does the
+whole cycle in one call and returns a `RoundTrip` record: both SHA-256 digests,
+both byte counts, the message id, and `ok`. `ok` is true **only** when the digest
+of the bytes fetched back equals the digest of the sealed file on disk. The digest
+is computed in Kotlin over the file and in Rust over the received buffer, by two
+independent implementations, so a shared bug does not produce a false match.
+
+**The download half.** The probe (`49106885086`) settled the shape rather than
+guessing: `Message::media() -> Option<Media>`, `Media::Document(Document)`, and
+`Document` implements `Downloadable`, so `client.iter_download(&document)` walks
+the file back with no manual `InputFileLocation` construction. Three probe runs
+were spent because the first two grepped the wrong files for a method that lives
+in `message/message.rs` — the lesson from D-053 holds: find it, then use it.
+
+**The button.** Diagnostics → "Test upload + download (live)" seals 200 KB of
+deterministic bytes, sends them to the channel chosen in the picker, fetches the
+document back and prints `sha256 <12 hex> on both sides, message <id>`. A failure
+prints both digests so a mismatch is visible as a mismatch and not as a vague
+"sorry". Nine Kotlin tests cover the sentences (`UploadFailureTextTest`): every
+Telegram identifier is mapped to an action, and a test asserts the raw string
+never reaches the screen.
+
+**What this does not prove yet.** No file has been uploaded by this app. The
+button exists and CI is green (`49108290324`, Rust 341, Kotlin **47**); the claim
+"upload works" waits for the phone to press it and show matching digests in
+`TGVault_TEST`.
+
+### The bug this found, before the phone could
+
+Reading the new call against `upload_file` (which is already tested) turned up a
+real defect in my own code: `drive(&mut manifest.clone(), …)` — the ids Telegram
+returns are recorded **on the manifest passed in**, so the clone meant the upload
+succeeded and every message id was dropped on the next line. The fetch-back would
+have asked for message `0` and failed with "message 0 is not in this channel".
+
+Nothing in CI would have caught that: the upload path was green, the round trip
+had no test, and the failure would have appeared on the phone as a mysterious
+download error. It was found by reading the call against the proven one.
+
+Now pinned by `drive_records_message_ids_on_the_manifest_it_is_given`
+(`tg-transfer`): plans two parts, drives them against `FakeWire`, asserts both
+carry an id **on the manifest the caller passed**. Run `49109568519` — 6/6 green,
+Rust **341 → 342**, Kotlin 47.
+
+I am not claiming the test would have caught the clone at the call site — a clone
+argument leaves the test perfectly green. What it does is state the contract, so
+the next reader of that line knows where to look.

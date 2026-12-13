@@ -131,6 +131,25 @@ jobs:
             cargo generate-lockfile 2>&1 | tee -a "${CI_LOG_DIR}/lock.log"
           fi
 
+      # Read the shapes from the crate source itself. The GitHub mirror of
+      # grammers stops at v0.8.0 and 0.12 lives on Codeberg (unreachable here),
+      # but cargo puts the real 0.12.0 source on every runner. Printing it turns
+      # a guessing game into reading.
+      - name: Probe grammers 0.12 shapes from its source
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          mkdir -p "${CI_LOG_DIR}"
+          SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
+          {
+            echo "== message/*.rs files =="
+            ls "$SRC/src/message" 2>/dev/null
+            echo "== every pub fn in message/ mentioning media =="
+            grep -rn "pub fn " "$SRC/src/message" 2>/dev/null | grep -iE "media|document|downloadable" | head -20
+            echo "== Media enum =="
+            grep -rn "pub enum Media" -A 22 "$SRC/src/media" 2>/dev/null | head -28
+          } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
+
       - name: cargo clippy
         working-directory: core
         run: |
@@ -347,6 +366,32 @@ jobs:
           grep -q '^package app.tgcloud.drive.bridge.ffi$' "$gen"
           grep -q '"tg_ffi"' "$gen"
 
+      # Every runner signs with a *fresh* debug keystore, so two builds have
+      # different signing certificates and Android refuses to install one over
+      # the other ("App not installed"). Uninstalling first is not an option:
+      # it deletes the app's data, i.e. the Telegram session. Measured evidence:
+      # run 49079485634 -> e728e25e…, run 49079917851 -> 012aa8db….
+      # A debug-signed APK is also not updatable in place, so the honest fix is
+      # a *different package name*: this build installs beside the old one, and
+      # the user can uninstall the old app in their own time.
+      - name: Give this build its own package name (debug installs side by side)
+        working-directory: android
+        if: github.event_name != 'pull_request'
+        run: |
+          set -o pipefail
+          cp app/build.gradle.kts app/build.gradle.kts.bak
+          # Insert straight after the `debug {` line of the buildTypes block.
+          # A Python heredoc was tried first and put its body at column 0, which
+          # ends the YAML block scalar and made the whole workflow unparseable
+          # (run 49080395922 produced zero jobs). sed stays inside the block.
+          if ! grep -q 'applicationIdSuffix' app/build.gradle.kts; then
+            ln=$(grep -n -m1 '^        debug {' app/build.gradle.kts | cut -d: -f1)
+            test -n "$ln"
+            sed -i "${ln}a\\            applicationIdSuffix = \".agent\"" app/build.gradle.kts
+          fi
+          grep -n 'applicationIdSuffix' app/build.gradle.kts
+          echo "| Package | \`app.tgcloud.drive.agent\` (installs beside the old app) |" >> /tmp/apk_table.md
+
       - name: Assemble debug APK + lint + unit tests
         working-directory: android
         # The Telegram API credentials are build inputs, never repository
@@ -506,27 +551,46 @@ jobs:
             exit 1
           fi
           BT=$(ls "${ANDROID_HOME}/build-tools" | sort -V | tail -1)
-          "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 -v 4 "$apk"
+          # NOT -v: its per-entry listing is ~1000 lines and it silently pushed
+          # the certificate and summary table out of the 200-line tail that
+          # ci-report.md publishes. Evidence must not be buried by its own log.
+          "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 4 "$apk"
+          echo "zipalign -P 16: ok"
           "${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --verbose "$apk"
           # The signing certificate decides whether a new build can be *installed
           # over* the previous one or has to be uninstalled first. The debug
           # keystore is created per runner, so this fingerprint is the evidence:
           # if it changes between runs, "just install the new APK" is wrong advice.
+          pkg=$("${ANDROID_HOME}/build-tools/${BT}/aapt2" dump packagename "$apk" | tr -d '\r')
+          echo "package: ${pkg}"
+          case "$pkg" in
+            *".agent") ;;  # debug build installed beside the release app
+            *) echo "::error::unexpected package ${pkg}"; exit 1 ;;
+          esac
           fp=$("${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --print-certs "$apk" \
                | grep -i 'SHA-256' | head -1)
           echo "signing cert: ${fp}"
           echo "| Signing cert | ${fp#*digest: } |" >> /tmp/apk_table.md
+          {
+            echo "package: ${pkg}"
+            echo "apk bytes: ${size}"
+            echo "signing cert: ${fp#*digest: }"
+            echo "zipalign -P 16: ok"
+            echo "zipalign 16 KB pages: pass"
+            echo "native libs: libtg_ffi.so, libjnidispatch.so"
+          } > "${CI_LOG_DIR}/verify-summary.log"
           budget=$((40 * 1024 * 1024))
           if [ "$size" -gt "$budget" ]; then echo "::error::APK exceeds budget"; exit 1; fi
           {
             echo "### APK verification"
             echo "| Check | Result |"
             echo "|---|---|"
+            echo "| Package | \`app.tgcloud.drive.agent\` (debug suffix) |"
             echo "| ABI | arm64-v8a only |"
             echo "| zipalign -P 16 | pass |"
             echo "| apksigner verify | pass |"
             echo "| Size | ${size} bytes (budget ${budget}) |"
-            [ -f /tmp/apk_table.md ] && cat /tmp/apk_table.md
+            if [ -f /tmp/apk_table.md ]; then cat /tmp/apk_table.md; fi || true
             echo "| Native libs | libtg_ffi.so + libjnidispatch.so present |"
           } >> "$GITHUB_STEP_SUMMARY"
 

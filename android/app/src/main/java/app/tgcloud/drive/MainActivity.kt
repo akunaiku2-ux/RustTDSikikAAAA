@@ -41,6 +41,8 @@ import app.tgcloud.drive.bridge.ffi.KeyInput
 import app.tgcloud.drive.bridge.ffi.SealOptions
 import app.tgcloud.drive.bridge.ffi.SealedInfo
 import app.tgcloud.drive.bridge.ffi.SessionKeys
+import app.tgcloud.drive.bridge.ffi.UploadTarget
+import app.tgcloud.drive.ui.ChannelPickerScreen
 import app.tgcloud.drive.ui.LoginScreen
 import app.tgcloud.drive.ui.TgCloudTheme
 
@@ -77,15 +79,35 @@ class MainActivity : ComponentActivity() {
                     var showHome by androidx.compose.runtime.remember {
                         androidx.compose.runtime.mutableStateOf(false)
                     }
-                    if (showHome) {
-                        HomeScreen(
+                    var showPicker by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(false)
+                    }
+                    var chosenTarget by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf<String?>(null)
+                    }
+                    when {
+                        showHome -> HomeScreen(
                             modifier = Modifier.padding(innerPadding),
                             onBack = { showHome = false },
                         )
-                    } else {
-                        LoginScreen(
+                        showPicker -> ChannelPickerScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onBack = { showPicker = false },
+                            onChosen = { title, id, hash ->
+                                // Remembered in memory only; the ids are
+                                // session-bound, so they are re-fetched rather
+                                // than trusted from disk later.
+                                chosenTarget = "$title ($id)"
+                                CoreBridge.setUploadTarget(
+                                    UploadTarget(channelId = id, accessHash = hash)
+                                )
+                                showPicker = false
+                            },
+                        )
+                        else -> LoginScreen(
                             modifier = Modifier.padding(innerPadding),
                             onOpenDiagnostics = { showHome = true },
+                            onOpenChannelPicker = { showPicker = true },
                         )
                     }
                 }
@@ -116,6 +138,8 @@ fun HomeScreen(
     var recoveryBusy by remember { mutableStateOf(false) }
     var streamText by remember { mutableStateOf("") }
     var streamBusy by remember { mutableStateOf(false) }
+        var roundTripBusy by remember { mutableStateOf(false) }
+        var roundTripText by remember { mutableStateOf("") }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -202,21 +226,41 @@ fun HomeScreen(
             }
         }
 
-        // D-040 cleanup. An old build's diagnostics probe stored a session row
-        // for an account that never logged in; this lists the ids that actually
-        // have rows and lets each one be removed. Ids only — no phone numbers.
+        // D-040 / D-046 cleanup. Ids only — never phone numbers.
+        //
+        // The wording used to say "a row from the old self-test bug is not a real
+        // login". That was true when the only rows this table could hold were
+        // debris; since D-044 wired real sign-in it is false, and a user reading
+        // it did the reasonable thing and deleted a live session. A row with a
+        // real account id IS a session, and the label now says so.
         if (accountIds.isNotEmpty()) {
             Text(
                 text = "Stored session rows: ${accountIds.joinToString(", ")}",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
-                text = "A row from the old self-test bug is not a real login and can be removed.",
+                text = "These are stored Telegram sessions. Removing one signs that " +
+                    "account out and deletes its saved login — you would have to sign " +
+                    "in again. Only the local-default row can be debris from the old " +
+                    "self-test bug.",
                 style = MaterialTheme.typography.labelSmall,
             )
+            // Two taps, and the second one names the rows. A single tap that
+            // silently deletes a live session is how D-046 happened.
+            var confirmRemove by remember { mutableStateOf(false) }
+            LaunchedEffect(accountIds) {
+                if (accountIds.isEmpty()) confirmRemove = false
+            }
             Button(
                 enabled = !accountsBusy,
                 onClick = {
+                    if (!confirmRemove) {
+                        confirmRemove = true
+                        accountsNote = "Tap again to delete: ${accountIds.joinToString(", ")}" +
+                            " — each is a stored login."
+                        return@Button
+                    }
+                    confirmRemove = false
                     accountsBusy = true
                     accountsNote = ""
                     scope.launch {
@@ -225,14 +269,20 @@ fun HomeScreen(
                         accountsNote = if (removed.isEmpty()) {
                             "Nothing removed."
                         } else {
-                            "Removed ${removed.size} row(s)."
+                            "Removed ${removed.size} row(s) — sign in again to get a session back."
                         }
                         accountsBusy = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (accountsBusy) "Removing…" else "Remove stored session rows")
+                Text(
+                    when {
+                        accountsBusy -> "Removing…"
+                        confirmRemove -> "Confirm: delete ${accountIds.size} session(s)"
+                        else -> "Remove stored session rows"
+                    }
+                )
             }
         }
         if (accountsNote.isNotEmpty()) {
@@ -324,6 +374,33 @@ fun HomeScreen(
 
         if (streamText.isNotEmpty()) {
             Text(text = streamText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // The only test that proves an upload: seal a file, POST it to the
+        // chosen channel, fetch the document back, and compare SHA-256 digests.
+        // "Ok" from the upload alone means Telegram accepted the request; it
+        // does not mean the bytes survived. This one checks the bytes.
+        Button(
+            enabled = !roundTripBusy,
+            onClick = {
+                roundTripBusy = true
+                roundTripText = ""
+                scope.launch {
+                    // The report carries digests; `line()` is the one-sentence
+                    // version of it, which is what this screen shows.
+                    roundTripText = guardedStep("runUploadRoundTrip") {
+                        withContext(Dispatchers.IO) { UploadRoundTrip.run().line() }
+                    }
+                    roundTripBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (roundTripBusy) "Verifying upload…" else "Test upload + download (live)")
+        }
+
+        if (roundTripText.isNotEmpty()) {
+            Text(text = roundTripText, style = MaterialTheme.typography.bodySmall)
         }
 
         // Whole-file decrypt, the counterpart of the TGCE test above. Seal a
@@ -632,6 +709,14 @@ internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
         "BRIDGE MISMATCH: app v${CoreBridge.BRIDGE_VERSION}, core v${status.bridgeVersion}"
     }
     val arch = if (status.arm64) "arm64" else "non-arm64"
+    // A count that could not be read is NOT zero. Printing "0 session(s)" after
+    // a failed read is the same bug as D-040 in a different place: a marker that
+    // claims to measure something it never measured.
+    val sessions = if (CoreBridge.statusCountFailed) {
+        "session count unavailable"
+    } else {
+        "${status.storedSessions} session(s)"
+    }
     return "Rust core: ready — ${status.coreVersion} · $arch · $abi · " +
-        "${status.storedSessions} session(s) · ${CoreBridge.nativeStatusLine()}"
+        "$sessions · ${CoreBridge.nativeStatusLine()}"
 }

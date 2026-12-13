@@ -279,6 +279,172 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### D-053 — the picker works, and it exposed a resurrection bug
+
+**The channel list is real** `[PERANGKAT]` — 10 channels fetched from Telegram on
+the phone, the first network call here other than sign-in.
+
+The same session showed `2 session(s)` and rows `6137268747, local-default`:
+`SessionVault::writer()` captured the account id **once**, so after D-048 moved
+the session to the real id, every later flush wrote the placeholder row back.
+Fixed by sharing the id (`Arc<Mutex<String>>`) instead of copying it.
+
+Proof the test bites: the bug was reintroduced on purpose (`ae52464`) and CI went
+red, then the fix restored (`3503a27`) and CI went green. Run `49104510578`,
+6/6, Rust **341**, Kotlin **38**.
+
+**On the phone:** use *Remove stored session rows* (two taps, it names the rows)
+to delete the `local-default` debris — keep `6137268747`.
+
+### F10 — The round trip exists, and it measures bytes
+
+`SessionHandle::verify_upload_round_trip` seals nothing itself: it takes the
+sealed file, drives the parts to Telegram, reads the posted document back with
+`iter_download`, hashes the received bytes and compares them with the digest the
+caller computed over the file on disk. It returns both digests, both byte counts
+and the message id, so the screen can show a measurement instead of a verdict.
+
+Diagnostics has one new button, "Test upload + download (live)". It needs a chosen
+channel (the picker) and a live session; without either it says so in one sentence
+rather than failing silently.
+
+**Unverified on purpose:** nobody has pressed it yet. Until the phone shows matching
+digests, "the upload works" remains unsaid. Run `49108290324` — 6/6 green,
+Rust **341**, Kotlin **38 → 47**.
+
+### F10 — The channel picker is wired
+
+Signed in → **Choose upload channel** → the list Telegram returns, as buttons.
+The choice is held in memory (`CoreBridge.uploadTarget`) because an `access_hash`
+is bound to the session that obtained it; persisting it would break confusingly
+after a re-login.
+
+Three states, not two: `NotAsked` / `Failed(reason)` / `Loaded(list)`. A screen
+branching only on `isEmpty()` cannot tell "no channels" from "Telegram refused" —
+the same ambiguity as `0 session(s)` in D-040.
+
+Run `49100566654` · 6/6 · Rust **340** · Kotlin **38**.
+**The list has still never been fetched from Telegram.**
+
+### F10 — An upload target can now be chosen
+
+A `PostTarget` needs `(channel_id, access_hash)` and **neither can be invented**:
+Telegram issues both. Nothing here could obtain them, so no live upload was
+possible at all — the F8c upload path was complete but unreachable.
+
+Added: `SessionHandle::list_channels()` → `Vec<ChannelChoice{channel_id,
+access_hash, title}>`, read-only, channels only, bounded to 200 dialogs.
+
+Run `49093305918` · 6/6 · Rust **340** · Kotlin **33**.
+**Not on the device yet:** the list has never been fetched from Telegram.
+
+### Cold start restores the session `[PERANGKAT]`
+
+App closed completely (removed from the background stack) and reopened:
+
+```
+Signed in — Account 6137268747 is connected.
+```
+
+No code, no number, no password. The sealed row was read, unsealed with the
+Keystore key, and the client came up authorized. This closes the last unknown
+about *local* session handling.
+
+**Fixed in the same run:** the signed-in screen still showed a greyed
+**Continue** — the form's field was hidden but its button was not. Run
+`49089994661`, Rust **340**, Kotlin **33**.
+
+**What is still unproven: everything that touches the network.** No byte has been
+sent to or fetched from Telegram yet.
+
+### The real account id, confirmed on the device `[PERANGKAT]`
+
+```
+Stored session rows: 6137268747      (was: local-default)
+```
+
+All five self-tests still pass after the re-seal — a re-seal that corrupted the
+session would otherwise stay hidden until the next login.
+
+**Gap closed:** the launch path used to adopt a stored id only when exactly one
+non-placeholder id existed. A device holding both `local-default` **and** a real
+id (the state between D-046 and D-048) fell through it and opened the debris.
+The choice is now a pure function, `SessionChoice` — `Fresh` / `Open(id)` /
+`Refuse(reason)` — with six tests, so it refuses rather than guesses.
+
+Run `49088798389` · 6/6 · Rust **340** · Kotlin **33** (+6).
+
+### The session now takes the real account id
+
+A session used to be stored as `local-default` because the id is chosen *before*
+login. The obvious fix — rename the row — **cannot work**: the account id is the
+AAD of the sealed frame, so moved bytes fail authentication (a test proves it).
+The fix re-seals the live snapshot under the real id, then drops the old row
+(`SessionVault::restash` → `SessionHandle::adopt_account_id`).
+
+At launch, if exactly one stored id is not the placeholder, it is adopted back, so
+a restored session is found instead of re-created.
+
+Run `49086694357` · 6/6 · Rust **340** (+5) · Kotlin **27**.
+**Not on the device yet:** the phone's row is still `local-default` and becomes
+the real id on the next sign-in with this build.
+
+### Live sign-in works on a real account `[PERANGKAT]`
+
+```
+Signed in — Account 6137268747 is connected.
+Rust core: ready — 0.1.0 · arm64 · bridge v1 · 1 session(s) · native: loaded
+```
+
+A real account, a real login, a sealed session on disk. This is the first device
+evidence of the live path (D-044).
+
+**Fixed in the same run** (run `49084522016`):
+
+| Defect | Fix |
+|---|---|
+| cleanup label called a live session "debris" | wording now says removing one signs that account out |
+| one tap deleted a session | two taps; the second label is `Confirm: delete N session(s)` |
+| every cold start demanded a login again | `LoginScreen` restores the stored session on launch |
+
+**Known design flaw, not fixed:** the stored row's id is `local-default`, not the
+Telegram account id — `open_session_at` takes the id before login, when it is not
+known yet. A second account would collide. Fixing it needs a migration (D-047).
+
+### D-040 confirmed — and it deleted a real session
+
+Device evidence, two screenshots, ordered by the clock:
+
+| Time | Count | Event |
+|---|---|---|
+| 14:39 | **1 session(s)** | `Removed 1 row(s)` — the cleanup button works |
+| 14:40 | **0 session(s)** | the row is gone; the count is honest |
+
+**The cleanup button is confirmed working** (`forgetSession` → `Removed 1`), so
+D-040 is closed on the device. But the row it removed was a **real signed-in
+session**: a live sign-in writes exactly one row, and the button's label
+("not a real login") was written when that was still true. It is not true since
+D-044. **The session must be created again by signing in on the phone.**
+
+Also re-confirmed on the device: TGCE 4 records / 200,650 B sealed / 65,552 B for
+a 512 B range; recovery 65,536 B; HTTP mp4 307,200 B with two matching ranges;
+decrypt 96 records / 6,291,456 B matching. Ports differ per run (40863, 42063) —
+ephemeral, as designed.
+
+### F9 — Real sign-in wired to the screen, and an installable APK
+
+**Where to get it:** Actions → the newest green run → artifact
+`tg-cloud-debug-arm64`. **Install it directly** — no uninstall needed: the build
+carries `applicationIdSuffix = ".agent"` so its package is
+`app.tgcloud.drive.agent` (proven from the APK with `aapt2`), which installs
+*beside* the old app. Uninstalling the old app would delete the Telegram
+session, which is why side-by-side is the default.
+
+*Why not overwrite in place:* each GitHub runner signs with a **fresh** debug
+keystore, so the certificate changes per run (`e728e25e…` → `012aa8db…` →
+`53836035…`) and Android refuses the update. Committing a keystore would mean
+committing a signing key to a public repository. D-045.
+
 ### F9 — Real sign-in wired to the screen
 
 The login screen performs the real flow now: `checkPhone` → `ensureSession` →

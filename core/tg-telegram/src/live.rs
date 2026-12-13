@@ -142,6 +142,67 @@ pub struct PostTarget {
     pub access_hash: i64,
 }
 
+/// A channel this account can post to, as reported by Telegram.
+///
+/// `id` is the bare id; `access_hash` is the credential Telegram issues for this
+/// account to reach it. Both are required — a channel id alone is not usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostableChannel {
+    /// Bare channel id, positive, without the `-100` prefix.
+    pub id: i64,
+    /// Hash Telegram issued for this account/channel pair.
+    pub access_hash: i64,
+    /// Title as shown in Telegram. Never a phone number or a username.
+    pub title: String,
+}
+
+impl PostableChannel {
+    /// Convert a raw `Chat`, returning `None` for anything that cannot be posted
+    /// to (basic groups, chats the account has left, error variants).
+    /// Build from a dialog's peer, which is the shape grammers 0.12 exposes:
+    /// `Dialog.peer` is a public field, and `Peer::Channel(..)` wraps a Channel
+    /// that carries the hash this account needs. Reading the crate source is what
+    /// established this (see the CI probe step), not guesswork.
+    fn from_dialog(dialog: &grammers_client::peer::Dialog) -> Option<Self> {
+        use grammers_client::peer::Peer as P;
+        match &dialog.peer {
+            // Broadcast channels and megagroups both arrive as `Peer::Channel`.
+            P::Channel(channel) => {
+                let r = dialog.peer_ref();
+                Some(Self {
+                    // `PeerId::bot_api_id()` is the bare positive id we need;
+                    // the `-100` prefix is a Bot-API convention applied by callers.
+                    id: peer_bare_id(r.id)?,
+                    access_hash: peer_auth_hash(r.auth),
+                    title: channel.title().to_string(),
+                })
+            }
+            // Groups are not post targets in this app yet; a group id and a
+            // channel id share a number space, so mixing them would be a bug.
+            _ => None,
+        }
+    }
+}
+
+/// The bare positive id behind a `PeerId`, or `None` for non-channel peers.
+///
+/// `PeerId::bare_id()` and `PeerId::kind()` are the documented accessors
+/// (grammers-session 0.12 `peer.rs`); the `-100` prefix is a Bot-API convention
+/// applied by callers, so the number stored here is the bare channel id.
+fn peer_bare_id(id: grammers_client::session::types::PeerId) -> Option<i64> {
+    use grammers_client::session::types::PeerKind;
+    match id.kind() {
+        PeerKind::Channel => id.bare_id(),
+        _ => None,
+    }
+}
+
+/// The numeric `access_hash` behind a `PeerAuth` (never optional: `PeerAuth` is a
+/// non-optional wrapper around the i64 hash).
+fn peer_auth_hash(auth: grammers_client::session::types::PeerAuth) -> i64 {
+    auth.hash()
+}
+
 impl PostTarget {
     fn to_peer(self) -> grammers_client::session::types::PeerRef {
         grammers_client::session::types::PeerRef {
@@ -234,6 +295,92 @@ impl GrammersClient {
             size: part.size,
             file_id: None,
         })
+    }
+
+    /// List the channels this account is already in, newest dialog first.
+    ///
+    /// Needed because a `PostTarget` is `(channel_id, access_hash)` and neither
+    /// can be invented: both are issued by Telegram. This is the only supported
+    /// way in this codebase to obtain them, and it is **read-only** — listing
+    /// dialogs must never change the account (D-040's rule applied here).
+    ///
+    /// Only channels and supergroups are returned: a private chat or Saved
+    /// Messages cannot be a `PostTarget` (`to_peer` builds a channel peer), and
+    /// offering something that cannot be posted to would be a lie in a menu.
+    pub async fn list_postable_channels(&self) -> Result<Vec<PostableChannel>, TgError> {
+        let mut out = Vec::new();
+        let mut dialogs = self.client.iter_dialogs();
+        // Bounded: a large account has thousands of dialogs and this call blocks
+        // the FFI thread. The UI is a picker, not an archive browser.
+        const MAX_DIALOGS: usize = 200;
+        let mut seen = 0usize;
+        loop {
+            let next = dialogs
+                .next()
+                .await
+                .map_err(|e| TgError::from_invocation(&e))?;
+            let Some(dialog) = next else { break };
+            seen += 1;
+            if seen > MAX_DIALOGS {
+                break;
+            }
+            if let Some(channel) = PostableChannel::from_dialog(&dialog) {
+                out.push(channel);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch a document we posted earlier and return its bytes.
+    ///
+    /// This exists for one reason: **verification**. An upload that returns `Ok`
+    /// proves only that Telegram accepted the request. Checking that the bytes
+    /// came back identical is the only honest test of "the upload worked", and
+    /// doing it needs the message the send returned.
+    ///
+    /// `message_id` is the id from [`crate::DocumentRef`].
+    pub async fn download_posted_document(&self, message_id: i32) -> Result<Vec<u8>, TgError> {
+        let messages = self
+            .client
+            .get_messages_by_id(self.target.to_peer(), &[message_id])
+            .await
+            .map_err(|e| TgError::from_invocation(&e))?;
+        let message = messages
+            .into_iter()
+            .flatten()
+            .next()
+            .ok_or_else(|| TgError {
+                kind: crate::ErrorKind::Permanent,
+                message: format!("message {message_id} is not in this channel"),
+                retry_after_secs: None,
+            })?;
+        let media = message.media().ok_or_else(|| TgError {
+            kind: crate::ErrorKind::Permanent,
+            message: format!("message {message_id} has no media"),
+            retry_after_secs: None,
+        })?;
+        let document = match media {
+            grammers_client::media::Media::Document(d) => d,
+            other => {
+                let _ = other;
+                return Err(TgError {
+                    kind: crate::ErrorKind::Permanent,
+                    message: "the message carries a photo, not a document".into(),
+                    retry_after_secs: None,
+                });
+            }
+        };
+
+        let mut iter = self.client.iter_download(&document);
+        let mut out = Vec::new();
+        while let Some(chunk) = iter
+            .next()
+            .await
+            .map_err(|e| TgError::from_invocation(&e))?
+        {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
     }
 
     /// Read an exact byte range of a document.

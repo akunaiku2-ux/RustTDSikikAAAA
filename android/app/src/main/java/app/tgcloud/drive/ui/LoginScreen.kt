@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -162,14 +163,22 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
                     isError = true,
                 )
             when (result.step) {
-                "done" -> busy.copy(
-                    code = check.normalized,
-                    busy = false,
-                    accountId = result.accountId,
-                    message = "Signed in." +
-                        (result.accountId?.let { " Account $it." } ?: ""),
-                    isError = false,
-                )
+                "done" -> {
+                    // The row is stored under a placeholder id until now; give it
+                    // the real one so the UI and any second account are correct.
+                    val adopted = result.accountId?.let { CoreBridge.adoptAccountId(it) }
+                    busy.copy(
+                        code = check.normalized,
+                        busy = false,
+                        accountId = result.accountId,
+                        message = "Signed in." +
+                            (result.accountId?.let { " Account $it." } ?: "") +
+                            (if (adopted == null) {
+                                " The session is stored under a temporary id."
+                            } else ""),
+                        isError = false,
+                    )
+                }
                 "password_required" -> busy.copy(
                     step = LoginStep.Password,
                     code = check.normalized,
@@ -202,14 +211,20 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
                     isError = true,
                 )
             when (result.step) {
-                "done" -> busy.copy(
-                    password = "", // never keep it in UI state after a success
-                    busy = false,
-                    accountId = result.accountId,
-                    message = "Signed in." +
-                        (result.accountId?.let { " Account $it." } ?: ""),
-                    isError = false,
-                )
+                "done" -> {
+                    val adopted = result.accountId?.let { CoreBridge.adoptAccountId(it) }
+                    busy.copy(
+                        password = "", // never keep it in UI state after a success
+                        busy = false,
+                        accountId = result.accountId,
+                        message = "Signed in." +
+                            (result.accountId?.let { " Account $it." } ?: "") +
+                            (if (adopted == null) {
+                                " The session is stored under a temporary id."
+                            } else ""),
+                        isError = false,
+                    )
+                }
                 "password_required" -> busy.copy(
                     password = "",
                     busy = false,
@@ -264,10 +279,29 @@ fun actionsFor(state: LoginUi): LoginActions = when (state.step) {
 fun LoginScreen(
     modifier: Modifier = Modifier,
     onOpenDiagnostics: () -> Unit = {},
+    onOpenChannelPicker: () -> Unit = {},
 ) {
     var ui by remember { mutableStateOf(LoginUi()) }
     val actions = actionsFor(ui)
     val scope = rememberCoroutineScope()
+
+    // Restore a stored session on launch.
+    //
+    // Without this the app always started at "sign in", even though the sealed
+    // session was sitting in the database: the user was asked to log in again on
+    // every cold start, and the only way back in was another login code. The
+    // session row is the source of truth, not in-memory state.
+    LaunchedEffect(Unit) {
+        if (ui.accountId != null) return@LaunchedEffect
+        val ids = CoreBridge.storedAccountIds()
+        if (ids.isEmpty()) return@LaunchedEffect
+        val keys = credentials() ?: return@LaunchedEffect
+        // `ensureSession` opens the row this build wrote (accountKey); any other
+        // id is reported by Diagnostics and removed deliberately, not by launch.
+        val handle = CoreBridge.ensureSession(keys) ?: return@LaunchedEffect
+        if (!CoreBridge.isAuthorized()) return@LaunchedEffect
+        ui = ui.copy(accountId = accountIdOrNull(handle) ?: ids.first(), message = "")
+    }
 
     Column(
         modifier = modifier.fillMaxSize().padding(24.dp),
@@ -348,17 +382,30 @@ fun LoginScreen(
             )
         }
 
-        Button(
-            onClick = {
-                // Never call into the bridge from the click itself; the work is
-                // suspended and may load the native library on first use.
-                val snapshot = ui
-                scope.launch { ui = advanceLogin(snapshot) }
-            },
-            enabled = actions.canSubmit && !ui.busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (ui.busy) "Working…" else actions.primaryLabel)
+        // Only when there is something to submit. The submit button used to sit
+        // outside this check, so a signed-in screen still showed a disabled
+        // "Continue" — a leftover form offering to start a second login over a
+        // working session. The field was hidden; its button was not.
+        if (ui.accountId == null) {
+            Button(
+                onClick = {
+                    // Never call into the bridge from the click itself; the work is
+                    // suspended and may load the native library on first use.
+                    val snapshot = ui
+                    scope.launch { ui = advanceLogin(snapshot) }
+                },
+                enabled = actions.canSubmit && !ui.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (ui.busy) "Working…" else actions.primaryLabel)
+            }
+        }
+
+        // Only meaningful when signed in: it asks Telegram for the channel list.
+        if (ui.accountId != null) {
+            Button(onClick = onOpenChannelPicker, modifier = Modifier.fillMaxWidth()) {
+                Text("Choose upload channel")
+            }
         }
 
         // Diagnostics + self-tests. The login flow is not wired to the network
