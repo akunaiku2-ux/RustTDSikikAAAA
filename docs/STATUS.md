@@ -279,6 +279,38 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F9 — Real sign-in wired to the screen
+
+The login screen performs the real flow now: `checkPhone` → `ensureSession` →
+`requestLoginCode` → `submitLoginCode` → (`submitPassword`). The old sentence
+"needs the live connection" is gone because the connection is wired.
+
+**Credentials are a build input, never repository content.** `api_hash` is a
+credential and this repository is public:
+
+| | |
+|---|---|
+| Source | `BuildConfig.TG_API_ID` / `TG_API_HASH` from environment at build time |
+| Defaults | `0` / `""` — no real value, no fallback |
+| CI | repository secrets `TG_API_ID`, `TG_API_HASH` |
+| Without them | the screen **refuses** with one sentence and makes **no** network call |
+| Password | cleared on every terminal outcome, never kept in UI state |
+| Errors | results, not exceptions; the raw RPC name never reaches the user |
+
+Run **`49072108833`** · 6/6 · Rust **335** · Kotlin **26** (was 23) · APK
+**24,632,618 B**.
+
+**To actually sign in**, two repository secrets must exist (a human action —
+the values are credentials and must not pass through chat):
+
+```bash
+gh secret set TG_API_ID   --repo akunaiku2-ux/RustTDSikikAAAA   # numeric id
+gh secret set TG_API_HASH --repo akunaiku2-ux/RustTDSikikAAAA   # 32 hex chars
+```
+
+Then a CI run produces an APK that can log in. **Nothing in this phase has
+contacted Telegram**: with no secrets, the tested behaviour is the refusal.
+
 ### F8c — The live upload path
 
 `SessionHandle::upload_file` is the first code here that can send bytes to

@@ -1077,3 +1077,65 @@ compiles, its planning and refusal logic are tested, and its retry policy is the
 one F8a tested — but `[HASIL-PERANGKAT]` requires a login, and login is still
 the unfinished step. The honest state is: **the code that would upload exists and
 is tested; nothing has been uploaded.**
+
+## D-044 · Wiring real sign-in, and keeping the credential out of the repo
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F9 · **Label:** `[HASIL-CI]`
+
+**What changed.** The login screen now performs the real flow:
+`checkPhone` → `ensureSession` → `requestLoginCode` → `submitLoginCode` →
+(`submitPassword`). Until now the screen validated input locally and then said
+"needs the live connection"; that sentence is gone because the connection is
+there.
+
+**The credential problem, and the only acceptable answer.** Login needs
+`api_id` + `api_hash`. `api_hash` is a credential: anyone holding it can build a
+client that speaks as this app. **This repository is public**, so a committed
+hash is a published hash. Therefore:
+
+| Layer | Rule |
+|---|---|
+| Source | `BuildConfig.TG_API_ID` / `TG_API_HASH`, filled by Gradle from environment variables |
+| Defaults | `0` and `""` — **no** real value, no fallback anywhere |
+| CI | `TG_API_ID` / `TG_API_HASH` from repository secrets |
+| Behaviour with none | the screen **refuses**, one sentence, no network call |
+| Logging | never printed; `SessionKeys`' `Debug` prints `<redacted>` |
+
+Refusing is the important part. A "continue anyway" path with an empty hash
+sends a request Telegram rejects, and the user reads that rejection as their own
+mistake. `[HASIL-CI]` covers the refusal path: the JVM tests exercise exactly
+that, because CI has no credentials.
+
+**One session, three steps.** `CoreBridge.ensureSession` opens the handle once
+and keeps it (`loginSession`), because the login token lives *inside* that
+handle. Re-opening per step would discard the pending token and only appear to
+work because all handles share one database row.
+
+**Errors are results, not exceptions.** `LoginStepResult` already carried
+`error_kind` and `retry_after_secs`; `describeLoginError` turns them into
+sentences, and a test asserts the raw RPC identifier
+(`AUTH_KEY_UNREGISTERED`) never reaches the user — it is not something a person
+can act on.
+
+**The password is cleared on every terminal outcome**, success or failure. It is
+never held in UI state after the response.
+
+**Three of my own bugs, all caught by CI before a device saw them:**
+
+1. `KeystoreKeys` imported from `app.tgcloud.drive` — it lives in
+   `.bridge` (`D-039`-adjacent: an import that "looks right").
+2. `SessionKeys` imported from `app.tgcloud.drive.bridge` — the generated type
+   lives in `.bridge.ffi`. **This was the actual build breaker**, and it took
+   three runs to find because the log artifact could not be downloaded from the
+   sandbox.
+3. To stop guessing, CI now prints Kotlin compile errors (with file:line
+   context) into the **run summary**. That change is why the cause was found at
+   all: "Unresolved reference 'SessionKeys'" with no location is a guessing game,
+   and guessing is what wasted two runs.
+
+**Verified:** run `49072108833` (reported `49072103404`) — 6/6 green, Rust
+**335**, Kotlin **26** (was 23), APK 24,632,618 B, natives complete.
+
+**Still unproven — and now it is a build configuration, not code:** with no
+`TG_API_ID`/`TG_API_HASH` secret set, this APK refuses sign-in by design. The
+first real sign-in happens when those secrets exist. Nothing in this change has
+contacted Telegram.
