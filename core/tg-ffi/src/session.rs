@@ -476,7 +476,7 @@ impl SessionHandle {
         local_sealed_sha256: String,
     ) -> Result<RoundTrip, BridgeError> {
         self.with_live(|live| {
-            let manifest = if request.manifest_json.trim().is_empty() {
+            let mut manifest = if request.manifest_json.trim().is_empty() {
                 upload::plan_upload(
                     &request.name,
                     &request.sealed_path,

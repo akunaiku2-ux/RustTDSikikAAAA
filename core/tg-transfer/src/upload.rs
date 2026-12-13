@@ -447,22 +447,23 @@ mod tests {
     /// contract that mistake violated: `drive` leaves the ids **on the manifest it
     /// was given**. Anyone who passes a clone finds this test still green and their
     /// ids still missing — so the test also documents where to look.
-    #[test]
-    fn drive_records_message_ids_on_the_manifest_it_is_given() {
+    #[tokio::test]
+    async fn drive_records_message_ids_on_the_manifest_it_is_given() {
         let dir = std::env::temp_dir().join(format!("tgdrive-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sealed.bin");
         std::fs::write(&path, vec![7u8; 600 * 1024]).unwrap();
 
-        let mut manifest = plan("sealed.bin", &path, 512 * 1024);
+        let mut manifest = plan_upload("sealed.bin", path.to_str().unwrap(), 512 * 1024).unwrap();
         let wire = FakeWire::new();
-        let rt = futures_lite::future::block_on(drive(
+        let rt = drive(
             &wire,
             &mut manifest,
             ChannelId(1),
             path.to_str().unwrap(),
             64,
-        ));
+        )
+        .await;
         assert!(rt.is_ok(), "drive failed: {rt:?}");
 
         // Two parts (600 KiB at 512 KiB). Both must have an id *here*, on the
