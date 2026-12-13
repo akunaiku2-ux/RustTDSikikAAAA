@@ -1,44 +1,44 @@
-## F10 — the first live upload, step by step
+## F10 — live upload
 
-**Build to install:** run `49121249150`, artifact `tg-cloud-debug-arm64`
-(package `app.tgcloud.drive.agent`, 25,811,023 bytes).
-
-### Before the upload
-
-1. **Install the new APK.** This runner has a new debug certificate, so if the
-   phone refuses to update, uninstall first — that means signing in again, which
-   is expected, not a bug.
-2. **Open Diagnostics → "Remove stored session rows".** It will name
-   `6137268747` and `local-default`. `local-default` is the debris D-053 wrote and
-   is safe to delete. The button deletes **all** rows, so expect one fresh sign-in.
-3. **Sign in.** Expect the real account id in Diagnostics — not `local-default`.
-4. **Tap "Choose upload channel"** and pick **TGVault_TEST**. The picker should list
-   10 channels.
-
-### The upload
-
-5. Go back to Diagnostics and tap **"Test upload + download (live)"**.
-
-**A pass looks like this:**
+**Status: proven on the device** (2026-12-14 01:20, report R15).
 
 ```
-Upload verified: 204800 B sent, 204800 B back, sha256 <12 hex> on both sides, message <id>
+Upload verified: 205458 B sent, 205458 B back, sha256 cd22ea9a001a on both sides, message 18
 ```
 
-Both digests identical, both byte counts equal, a real message id.
+That line is the whole claim: 205,458 bytes uploaded to `TGVault_TEST`, downloaded
+back, and the two SHA-256 digests compared. The digest was computed twice — once in
+Kotlin over the sealed file, once in Rust over the received bytes.
 
-**A failure looks like one of these, and each is informative:**
+### What is still unconfirmed
+
+Two wiring bugs from that same session are fixed but not yet seen working on the
+phone (D-056):
+
+1. **The picker survives a process death.** `showPicker` is now
+   `rememberSaveable`, and the chosen channel is persisted in
+   `UploadTargetStore`. To check: pick a channel, background the app, use other
+   apps until Android kills it, come back — the channel should still be chosen.
+2. **A cold start reaches the signed-in screen.** `SessionChoice` no longer
+   refuses just because the `local-default` row exists. To check: close the app
+   fully and reopen it; it should land on "Signed in" with the real account id.
+
+### If something still fails
+
+Each message says what it means; none of them is a raw Telegram identifier.
 
 | What the screen says | What it means |
 |---|---|
-| `No channel chosen — pick one first` | step 4 did not take |
-| `No open session — sign in first` | the session handle is gone; re-open it |
-| `... message 0 is not in this channel` | the manifest-clone bug is back — tell me, do not retry |
-| `Upload NOT verified: MISMATCH ... (local X, remote Y)` | the bytes differ: the upload is silently corrupting data |
+| `No channel chosen — pick one first` | the picker's choice did not persist; tap the picker again |
+| `No open session — sign in first` | the session handle is gone; the cold start did not restore it |
+| `Could not restore the stored session: ...` | launch found a row it could not open, and now says which step failed |
+| `Stored session is no longer authorized by Telegram` | the session was revoked elsewhere; a fresh login is required |
+| `Upload NOT verified: MISMATCH ... (local X, remote Y)` | the bytes came back different — silent corruption, report it |
 | `Telegram is rate-limiting...` | wait a minute and retry once |
 
-### What I still cannot claim
+### Cleaning up debris
 
-No file has been uploaded by this app yet. Until that line appears with matching
-digests, "upload works" stays unsaid — the same rule that has applied to every
-decrypt path since F6.
+Diagnostics → *Remove stored session rows* deletes **all** rows, so a login is
+required afterwards. It is the only way to remove the `local-default` debris, and
+it is now optional: the app restores the real session even while that row is
+present.
