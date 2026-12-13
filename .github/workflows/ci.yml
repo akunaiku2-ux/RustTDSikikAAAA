@@ -360,6 +360,15 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
+          # Print the SHAPE of the credentials, never the values: whether the
+          # Gradle env carried anything is the difference between an APK that
+          # can sign in and one that refuses, and "did the secret arrive?" must
+          # never be a guess. `api_hash` is exactly 32 hex characters.
+          if [ -n "${TG_API_ID:-}" ] && [ -n "${TG_API_HASH:-}" ]; then
+            echo "credentials: api_id set (numeric=$([[ $TG_API_ID =~ ^[0-9]+$ ]] && echo yes || echo NO)), hash length ${#TG_API_HASH} (expected 32)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "credentials: MISSING (api_id ${TG_API_ID:+set}${TG_API_ID:-unset}, hash ${TG_API_HASH:+set}${TG_API_HASH:-unset})" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           set +e
           gradle --no-daemon --stacktrace --console=plain \
             :app:assembleDebug :app:lintDebug :app:testDebugUnitTest \
