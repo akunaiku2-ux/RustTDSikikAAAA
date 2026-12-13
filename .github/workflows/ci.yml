@@ -140,14 +140,17 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p "${CI_LOG_DIR}"
+          SES=$(ls -d ~/.cargo/registry/src/*/grammers-session-0.12.0 2>/dev/null | head -1)
           SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
           {
-            echo "== Dialog: public API =="
-            grep -nE "pub fn |pub struct Dialog|peer|chat|title" "$SRC/src/peer/dialog.rs" 2>/dev/null | head -40
-            echo "== Channel: public API =="
-            grep -nE "pub fn |pub struct Channel|access_hash|title" "$SRC/src/peer/channel.rs" 2>/dev/null | head -40
-            echo "== Group: raw access =="
-            grep -nE "pub fn |access_hash" "$SRC/src/peer/group.rs" 2>/dev/null | head -20
+            echo "== PeerId enum + accessors =="
+            grep -nE "pub enum PeerId|pub fn bot_api_id|pub fn bare_id|^    [A-Z][a-z]+\(" "$SES/src/peer.rs" 2>/dev/null | head -30
+            echo "== PeerAuth accessors =="
+            grep -nE "pub fn |pub struct PeerAuth" "$SES/src/peer.rs" 2>/dev/null | head -20
+            echo "== Channel::id returns what =="
+            grep -n "pub fn id(&self)" -A 4 "$SRC/src/peer/channel.rs" 2>/dev/null | head -8
+            echo "== residual from_chat call sites =="
+            grep -rn "from_chat" "$SRC" --include=*.rs 2>/dev/null | head -3
           } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
 
       - name: cargo clippy
