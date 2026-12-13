@@ -1470,3 +1470,61 @@ right words while its controls still belonged to the previous state.
 **The remaining unknown is now one thing:** no byte has been sent to or fetched
 from Telegram. Every claim about upload, download and the archive layout is still
 untested against the real service.
+
+## D-051 · Choosing an upload target: read the crate, do not guess
+**Date:** 2026-12-13 · **Status:** active · **Phase:** F10 · **Label:** `[HASIL-CI]`
+
+**The blocker this phase started with.** `SessionHandle::upload_file` was complete
+all the way down to grammers, but a `PostTarget` is `(channel_id, access_hash)`
+and **neither can be invented** — Telegram issues both. Nothing in the codebase
+could obtain them, so no upload could ever have been attempted. `PostTarget::to_peer`
+is also hard-wired to `PeerId::channel_unchecked`, so Saved Messages (a user peer)
+was not reachable either.
+
+**What was added:** `GrammersClient::list_postable_channels()` +
+`SessionHandle::list_channels() -> Vec<ChannelChoice{channel_id, access_hash, title}>`
+— read-only, bounded to 200 dialogs, channels only. The UI gets a picker; the
+user picks; nothing is guessed.
+
+**How the shapes were established, and the four wrong guesses it took.**
+
+The grammers 0.12 source was not available offline (the GitHub mirror stops at
+v0.8.0; 0.12 lives on Codeberg, unreachable here). Guessing produced four
+consecutive red builds:
+
+| Guess | Compiler said |
+|---|---|
+| `dialog.chat()` | no method `chat` on `Dialog` |
+| `PeerId::Channel(c)` | no associated item `Channel` on `PeerId` |
+| `c.access_hash` is `i64` | it was `Option<i64>` |
+| `#[derive(Copy)]` on a struct with `String` | `Copy` cannot be implemented |
+
+The fix was to stop guessing: a CI step now prints the crate source that cargo
+already has on the runner —
+
+```sh
+grep -nE "pub fn |pub struct Channel" ~/.cargo/registry/src/*/grammers-client-0.12.0/src/peer/dialog.rs
+```
+
+— which answered everything at once, and is now a permanent, cheap diagnostic.
+The real shapes:
+
+```rust
+dialog.peer                     // public field: Peer
+Peer::Channel(channel)          // broadcast channels AND megagroups
+dialog.peer_ref() -> PeerRef    // already carries the auth
+PeerId::bare_id() -> Option<i64>
+PeerKind::Channel               // how to tell a channel from a group
+PeerAuth::hash() -> i64         // not Option
+```
+
+**Two of my own bugs on the way, both self-inflicted:** a `PostableChannel`
+definition inserted in the middle of `PostTarget`, leaving its `derive` attached
+to the wrong struct (five E0119s), and a duplicate `PostTarget` from the same
+edit. Both were found by reading the error, not by luck.
+
+**Verified:** run `49093305918` — 6/6 green, Rust **340**, Kotlin **33**.
+
+**Still not verified:** the picker with real dialogs. `list_postable_channels`
+has never run against Telegram; it compiles, and that is all that can be said
+until the phone asks for the list.

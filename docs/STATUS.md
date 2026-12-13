@@ -279,6 +279,18 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### F10 — An upload target can now be chosen
+
+A `PostTarget` needs `(channel_id, access_hash)` and **neither can be invented**:
+Telegram issues both. Nothing here could obtain them, so no live upload was
+possible at all — the F8c upload path was complete but unreachable.
+
+Added: `SessionHandle::list_channels()` → `Vec<ChannelChoice{channel_id,
+access_hash, title}>`, read-only, channels only, bounded to 200 dialogs.
+
+Run `49093305918` · 6/6 · Rust **340** · Kotlin **33**.
+**Not on the device yet:** the list has never been fetched from Telegram.
+
 ### Cold start restores the session `[PERANGKAT]`
 
 App closed completely (removed from the background stack) and reopened:
