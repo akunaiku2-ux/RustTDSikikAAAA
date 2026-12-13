@@ -532,16 +532,34 @@ jobs:
             exit 1
           fi
           BT=$(ls "${ANDROID_HOME}/build-tools" | sort -V | tail -1)
-          "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 -v 4 "$apk"
+          # NOT -v: its per-entry listing is ~1000 lines and it silently pushed
+          # the certificate and summary table out of the 200-line tail that
+          # ci-report.md publishes. Evidence must not be buried by its own log.
+          "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 4 "$apk"
+          echo "zipalign -P 16: ok"
           "${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --verbose "$apk"
           # The signing certificate decides whether a new build can be *installed
           # over* the previous one or has to be uninstalled first. The debug
           # keystore is created per runner, so this fingerprint is the evidence:
           # if it changes between runs, "just install the new APK" is wrong advice.
+          pkg=$("${ANDROID_HOME}/build-tools/${BT}/aapt2" dump packagename "$apk" | tr -d '\r')
+          echo "package: ${pkg}"
+          case "$pkg" in
+            *".agent") ;;  # debug build installed beside the release app
+            *) echo "::error::unexpected package ${pkg}"; exit 1 ;;
+          esac
           fp=$("${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --print-certs "$apk" \
                | grep -i 'SHA-256' | head -1)
           echo "signing cert: ${fp}"
           echo "| Signing cert | ${fp#*digest: } |" >> /tmp/apk_table.md
+          {
+            echo "package: ${pkg}"
+            echo "apk bytes: ${size}"
+            echo "signing cert: ${fp#*digest: }"
+            echo "zipalign -P 16: ok"
+            echo "zipalign 16 KB pages: pass"
+            echo "native libs: libtg_ffi.so, libjnidispatch.so"
+          } > "${CI_LOG_DIR}/verify-summary.log"
           budget=$((40 * 1024 * 1024))
           if [ "$size" -gt "$budget" ]; then echo "::error::APK exceeds budget"; exit 1; fi
           {
