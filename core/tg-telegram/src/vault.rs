@@ -430,7 +430,8 @@ mod tests {
         // A flush after adoption — what onStop does on a real device.
         writer(&snapshot).expect("flush after adoption");
 
-        let store = SessionStore::new(&conn.lock().unwrap()).unwrap();
+        let guard = conn.lock().unwrap();
+        let store = SessionStore::new(&guard).unwrap();
         assert_eq!(
             store.stored_account_ids().unwrap(),
             vec!["6137268747".to_string()],
