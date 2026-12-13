@@ -142,12 +142,14 @@ jobs:
           mkdir -p "${CI_LOG_DIR}"
           SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
           {
-            echo "== get_messages_by_id / iter_messages signatures =="
-            grep -rn "pub async fn get_messages_by_id\|pub async fn get_messages\|pub fn iter_messages" -A 6 "$SRC/src/client/messages.rs" 2>/dev/null | head -40
-            echo "== Message: document / media / input_file_location =="
-            grep -rn "pub fn document\|pub fn media\|pub fn input_file_location\|pub fn id(" -A 3 "$SRC/src/message.rs" 2>/dev/null | head -40
-            echo "== media::Document location helper =="
-            grep -rn "pub fn to_raw_input_location\|impl Downloadable for" "$SRC/src/media.rs" 2>/dev/null | head -10
+            echo "== files under src =="
+            ls "$SRC/src" 2>/dev/null
+            echo "== where is 'fn document' defined =="
+            grep -rn "pub fn document\|pub fn input_file_location" "$SRC/src" 2>/dev/null | head -10
+            echo "== Downloadable impls =="
+            grep -rn "impl Downloadable for" "$SRC/src" 2>/dev/null | head -10
+            echo "== media mod exports =="
+            grep -n "pub use\|pub fn " "$SRC/src/media.rs" 2>/dev/null | head -20
           } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
 
       - name: cargo clippy
