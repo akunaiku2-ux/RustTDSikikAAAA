@@ -360,9 +360,24 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
+          set +e
           gradle --no-daemon --stacktrace --console=plain \
             :app:assembleDebug :app:lintDebug :app:testDebugUnitTest \
             2>&1 | tee "${CI_LOG_DIR}/gradle.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # A failure must be readable from the run summary: downloading the
+            # log artifact is not always possible, and a build error nobody can
+            # read is a build error nobody fixes.
+            {
+              echo "## Kotlin/Gradle errors"
+              echo '```text'
+              grep -E "^e: |^error:|Unresolved reference|Cannot access|^\* What went wrong|^e: file" \
+                "${CI_LOG_DIR}/gradle.log" | head -40
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
 
       # Kotlin test count as evidence, not just "BUILD SUCCESSFUL".
       - name: Kotlin test count summary
