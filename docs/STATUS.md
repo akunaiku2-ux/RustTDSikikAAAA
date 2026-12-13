@@ -279,6 +279,21 @@ Landed `[HASIL-CI]`:
 - Keystore path itself is **only** JVM-tested for the *failure* branch:
   `[BELUM-DIVERIFIKASI]` on a real device (`DEVICE_TEST_PLAN.md` row 2).
 
+### The session now takes the real account id
+
+A session used to be stored as `local-default` because the id is chosen *before*
+login. The obvious fix — rename the row — **cannot work**: the account id is the
+AAD of the sealed frame, so moved bytes fail authentication (a test proves it).
+The fix re-seals the live snapshot under the real id, then drops the old row
+(`SessionVault::restash` → `SessionHandle::adopt_account_id`).
+
+At launch, if exactly one stored id is not the placeholder, it is adopted back, so
+a restored session is found instead of re-created.
+
+Run `49086694357` · 6/6 · Rust **340** (+5) · Kotlin **27**.
+**Not on the device yet:** the phone's row is still `local-default` and becomes
+the real id on the next sign-in with this build.
+
 ### Live sign-in works on a real account `[PERANGKAT]`
 
 ```

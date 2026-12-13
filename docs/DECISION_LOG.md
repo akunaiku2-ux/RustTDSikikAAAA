@@ -1330,3 +1330,64 @@ test that the session still opens afterwards.
 **Not verified:** relaunching the app and seeing `Signed in` without a login —
 that needs the phone. The code path is tested only in the sense that it compiles
 and the build is green.
+
+## D-048 · The account id is not a label — it is the AAD
+**Date:** 2026-12-13 · **Status:** active · **Label:** `[HASIL-CI]`
+
+**The problem.** A signed-in session was stored under `local-default` instead of
+the Telegram id (`6137268747`). `open_session_at` takes the id from the caller
+*before* login, when the real id cannot be known yet. Consequences: the UI shows
+a placeholder, and a second account would collide with the first.
+
+**My first fix was wrong, and a test caught it before a device did.**
+
+I wrote `SessionStore::rename(from, to)` — move the row, keep the bytes — after
+reading `SessionVault::new(conn, SealKey, account_id)` and concluding the id was
+"just a label". It is not:
+
+```rust
+// seal.rs
+pub fn session_aad(account_id: &str) -> Vec<u8>   // "tg-session:<id>"
+let frame = seal_frame(&self.key, &session_aad(&self.account_id), &plaintext)?;
+```
+
+The account id is the **associated data** of the sealed frame. Moving the bytes
+to another id makes them fail authentication, which is the protection working as
+designed: a blob copied into another account's row must not open. The test failed
+with exactly that:
+
+```
+called `Result::unwrap()` on an `Err` value: Integrity("sealed frame failed authentication")
+```
+
+Had I shipped the rename, the session would have been deleted and unreadable —
+on the user's phone, after a real login.
+
+**The correct fix: re-seal, then drop the old row.**
+
+`SessionVault::restash(from, to, snapshot, now_ms)` seals the snapshot the live
+session already holds under the new AAD, writes it, and only then deletes `from`.
+A failure at any step leaves the old row readable. The FFI exposes it as
+`SessionHandle::adopt_account_id(db, keys, from, to)`, because only the handle can
+reach the live snapshot — a free function would have needed the snapshot to cross
+the bridge, which is session bytes and must not.
+
+**Two tests now pin both halves of the truth:**
+
+| Test | Assertion |
+|---|---|
+| `copying_sealed_bytes_to_another_id_must_fail_authentication` | a "rename" must **fail** — this is why the fix is not a rename |
+| `restashing_under_the_real_id_keeps_the_session_readable` | the re-seal path opens under the new id and the placeholder row is gone |
+
+**Also fixed while here:** `SessionStore::rename` deleted entirely; `CoreBridge`
+remembers the keys the session was opened with (`pendingKeys`, memory only) so it
+can re-seal; `adoptAccountId` is called on both success paths; and at launch, if
+exactly one stored id is not the placeholder, that row is adopted back — so a
+restored session is found rather than re-created. Two or more ids means a choice
+the UI must present, so nothing is guessed.
+
+**Verified:** run `49086694357` — 6/6 green, Rust **335 → 340**, Kotlin **27**,
+package `app.tgcloud.drive.agent`.
+
+**Not verified:** adoption on the device. The row on the phone is still
+`local-default`; it becomes the real id only on the next sign-in with this build.
