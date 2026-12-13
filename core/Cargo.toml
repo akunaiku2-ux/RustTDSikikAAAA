@@ -33,8 +33,8 @@ thiserror = "2"
 tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-sha2 = "0.10"
-base64 = "0.22"
+sha2 = "0.11"
+base64 = "0.23"
 # Random bytes for keys, salts and nonces come from the OS CSPRNG directly.
 #
 # They used to come from `rand`, which cost a red pull request (run 49110560472):
@@ -45,10 +45,10 @@ base64 = "0.22"
 # has been stable across all of it.
 getrandom = "0.4"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
 hkdf = "0.12"
-hmac = "0.12"
+hmac = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 proptest = "1"
