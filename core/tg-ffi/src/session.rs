@@ -865,7 +865,7 @@ mod tests {
     /// leaks a key, and refuses a source that no longer matches.
     #[test]
     fn upload_progress_is_honest_about_an_incomplete_upload() {
-        use tg_transfer::upload::{status_of, plan_upload};
+        use tg_transfer::upload::{plan_upload, status_of};
         let dir = std::env::temp_dir().join(format!("tgffi-upl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("f.bin");
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn a_flood_wait_carries_its_deadline_into_the_ui_record() {
-        use tg_transfer::upload::{status_of, plan_upload, DriveOutcome, StopReason};
+        use tg_transfer::upload::{plan_upload, status_of, DriveOutcome, StopReason};
         let dir = std::env::temp_dir().join(format!("tgffi-flood-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("g.bin");
