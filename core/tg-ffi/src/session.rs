@@ -1403,8 +1403,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tgffi-ids-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.bin");
-        std::fs::write(&path, vec![7u8; 3 * 512 * 1024]).unwrap();
-        let mut m = plan_upload("p.bin", &path.to_string_lossy(), 3 * 512 * 1024).unwrap();
+        // Three parts of 64 KiB each out of a 192 KiB file. The numbers are
+        // derived, not chosen: a part size equal to the file size yields one part,
+        // which is what this test was written wrong the first time.
+        let part = 64 * 1024u64;
+        std::fs::write(&path, vec![7u8; (3 * part) as usize]).unwrap();
+        let mut m = plan_upload("p.bin", &path.to_string_lossy(), part).unwrap();
         assert_eq!(m.parts.len(), 3);
         // Pretend two parts were sent.
         m.parts[0].message = Some(1001);
