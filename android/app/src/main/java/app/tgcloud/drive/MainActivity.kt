@@ -70,20 +70,46 @@ class MainActivity : ComponentActivity() {
         // status; the session count comes from there, not from Kotlin state.
         CoreBridge.initialize(applicationContext)
         setContent {
+            // The composition's context, for the persisted upload target below.
+            val appContext = androidx.compose.ui.platform.LocalContext.current
             TgCloudTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     // F5: the login screen is the entry point. Home stays
                     // reachable for core diagnostics and the self-tests; until
                     // the flow is wired to the live client it is one button
                     // away, not a hidden screen.
-                    var showHome by androidx.compose.runtime.remember {
+                    //
+                    // `rememberSaveable`, not `remember`: Android destroys this
+                    // activity whenever it is backgrounded under memory pressure,
+                    // and `remember` came back empty — the picker closed itself
+                    // and the app returned to the login screen while the session
+                    // was still open (device report R15). Saved state survives
+                    // exactly that.
+                    var showHome by androidx.compose.runtime.saveable.rememberSaveable {
                         androidx.compose.runtime.mutableStateOf(false)
                     }
-                    var showPicker by androidx.compose.runtime.remember {
+                    var showPicker by androidx.compose.runtime.saveable.rememberSaveable {
                         androidx.compose.runtime.mutableStateOf(false)
                     }
-                    var chosenTarget by androidx.compose.runtime.remember {
+                    var chosenTarget by androidx.compose.runtime.saveable.rememberSaveable {
                         androidx.compose.runtime.mutableStateOf<String?>(null)
+                    }
+                    // The channel itself lives in SharedPreferences, because the
+                    // picker's choice has to outlive the process, not just the
+                    // activity. See UploadTargetStore for why storing it at all is
+                    // safe.
+                    LaunchedEffect(Unit) {
+                        if (chosenTarget != null) return@LaunchedEffect
+                        val account = CoreBridge.uploadTarget
+                        if (account != null) return@LaunchedEffect
+                        val restored = UploadTargetStore.consume(
+                            context = appContext,
+                            accountId = CoreBridge.currentAccountId(),
+                        )
+                        if (restored != null) {
+                            CoreBridge.setUploadTarget(restored.target)
+                            chosenTarget = restored.title
+                        }
                     }
                     when {
                         showHome -> HomeScreen(
@@ -98,8 +124,15 @@ class MainActivity : ComponentActivity() {
                                 // session-bound, so they are re-fetched rather
                                 // than trusted from disk later.
                                 chosenTarget = "$title ($id)"
-                                CoreBridge.setUploadTarget(
-                                    UploadTarget(channelId = id, accessHash = hash)
+                                val target = UploadTarget(channelId = id, accessHash = hash)
+                                CoreBridge.setUploadTarget(target)
+                                // Survives the process, so a backgrounded app does
+                                // not lose the channel the user just picked.
+                                UploadTargetStore.save(
+                                    context = appContext,
+                                    target = target,
+                                    title = "$title ($id)",
+                                    accountId = CoreBridge.currentAccountId(),
                                 )
                                 showPicker = false
                             },

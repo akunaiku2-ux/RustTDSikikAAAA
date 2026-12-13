@@ -37,12 +37,26 @@ class SessionChoiceTest {
     }
 
     @Test
-    fun placeholderPlusARealAccount_isRefused() {
-        // Debris and a live session together: opening the placeholder would
-        // restore the wrong thing, and picking the real one hides that both exist.
-        val choice = SessionChoice.decide(listOf(placeholder, "6137268747"), placeholder)
-        assertTrue("got $choice", choice is SessionChoice.Refuse)
-        assertTrue((choice as SessionChoice.Refuse).reason.contains("refusing to guess"))
+    fun placeholderPlusOneRealAccount_restoresTheRealOne() {
+        // This case used to refuse (D-049), and the device showed what that cost:
+        // two rows on the phone — the real session and its debris — meant every
+        // cold start asked for a login code while a working session sat in the
+        // database (R15). The placeholder has no Telegram session behind it, so
+        // ignoring it is not guessing; opening it would be, and still is never
+        // done.
+        assertEquals(
+            SessionChoice.Open("6137268747"),
+            SessionChoice.decide(listOf(placeholder, "6137268747"), placeholder)
+        )
+    }
+
+    @Test
+    fun aRealAccountStoredTwice_isStillOneCandidate() {
+        // A duplicate row must not look like two accounts.
+        assertEquals(
+            SessionChoice.Open("6137268747"),
+            SessionChoice.decide(listOf("6137268747", "6137268747"), placeholder)
+        )
     }
 
     @Test
@@ -56,8 +70,9 @@ class SessionChoiceTest {
     @Test
     fun theRefusalNeverLeaksTheSealKeyOrBytes() {
         // The reason is shown in the UI; it must contain ids (already public on
-        // the diagnostics screen) and nothing else.
-        val choice = SessionChoice.decide(listOf(placeholder, "6137268747"), placeholder)
+        // the diagnostics screen) and nothing else. Two real accounts is the
+        // remaining refusal case.
+        val choice = SessionChoice.decide(listOf("6137268747", "555000111"), placeholder)
         val reason = (choice as SessionChoice.Refuse).reason
         assertTrue(reason, reason.contains("6137268747"))
         assertTrue(reason, !reason.contains("seal") && !reason.contains("blob"))

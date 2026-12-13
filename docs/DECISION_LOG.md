@@ -1693,3 +1693,93 @@ Rust **341 → 342**, Kotlin 47.
 I am not claiming the test would have caught the clone at the call site — a clone
 argument leaves the test perfectly green. What it does is state the contract, so
 the next reader of that line knows where to look.
+
+## D-055 — `main` could not build, and F10 could not land until it could
+
+**Date:** 2026-12-13 · **Phase:** F10
+
+PR #1 was merged into `main` while this branch was still working on the upload
+verification. `main` then went red, and seven consecutive failures followed —
+none of them in the upload code. They were all consequences of a dependency bump
+that had been merged without ever compiling:
+
+| What | Why it broke | Fix |
+|---|---|---|
+| `rand` 0.10 | dropped `RngCore`; `rand::rng().fill_bytes()` compiles on 0.9, not 0.10, so the branch and `main` disagreed about a trait import | take bytes from `getrandom::fill` — the syscall underneath, stable across both |
+| `hkdf` 0.12 + `sha2` 0.11 | `hkdf` 0.12 is built on `digest` 0.10, `sha2` 0.11 on `digest` 0.11: `Sha256: OutputSizeUser` unsatisfied | `hkdf 0.13`, the line that matches 0.11 |
+| `aes-gcm` 0.11 | `Nonce::from_slice` deprecated; `-D warnings` turns that into an error | `Nonce::try_from`, which is also the honest form (it can fail) |
+| `sha2` 0.11 | its output is now `hybrid_array`, which has no `LowerHex` — `format!("{:x}", digest)` stopped compiling | write the digest out byte by byte |
+| Compose 1.14 alphas | declare `minCompileSdk 37.2`; plain `compileSdk 37` fails `checkDebugAarMetadata` | `compileSdk { version = release(37) { minorApiLevel = 2 } }` |
+
+**The mistake worth recording.** My first attempt at the merge was `git merge
+origin/main`, and it produced conflict markers in **27 files** — which I then
+committed. CI returned "0 jobs": a workflow file containing `<<<<<<<` does not
+parse, and GitHub silently creates no run. Two more runs were wasted before I
+read the YAML instead of the code. The fix was to reset, re-merge, and resolve
+`core/Cargo.toml` and `core/Cargo.lock` by hand — the second attempt conflicted
+in exactly those two files.
+
+`/tmp/ci.sh` now refuses to commit a rebase in progress or conflict markers in
+staged files. It also no longer polls "the newest run on the branch": it waits for
+a run whose `headSha` equals the commit it just pushed. Three times this session a
+green result was reported for a stale run, and twice a push that created no run at
+all was reported as success.
+
+**`compileSdk = 37.2` cannot be written as a decimal.** AGP rejects it with
+`Assignment type mismatch: actual type is 'Double', but 'Int?' was expected`, which
+says nothing about the block form existing. The official AGP 9 documentation and
+the `compileSdk { version = release(37) { minorApiLevel = 2 } }` spec answered it;
+a guess would not have.
+
+**Verified:** run `49120485114` — 6/6 green, Rust **342**, Kotlin **47**,
+`package: app.tgcloud.drive.agent`, with `main` fully merged into the branch.
+
+## D-056 — The first live upload worked, and the phone exposed two wiring bugs
+
+**Date:** 2026-12-14 · **Phase:** F10 · **Evidence:** device report R15
+
+The round trip ran on the phone, in `TGVault_TEST`:
+
+```
+Upload verified: 205458 B sent, 205458 B back, sha256 cd22ea9a001a on both sides, message 18
+```
+
+Equal bytes, equal digests, a real message id. This is the first time this app has
+uploaded a file to Telegram and read it back, and the check is the bytes — not an
+`Ok` from the upload call. `sha256 cd22ea9a001a` was computed twice, once in Kotlin
+over the sealed file and once in Rust over the received buffer.
+
+Two things broke in the same session, and both are wiring, not crypto:
+
+**1. Choosing a channel threw the app back to "Signed in".** `showHome` and
+`showPicker` were `remember`, not `rememberSaveable`. Android destroys a
+backgrounded activity as a matter of routine; the picker's state died with it, the
+restored composition fell through to the login screen, and the session was still
+open the whole time. Fixed by `rememberSaveable` — and the *choice* now lives in
+`UploadTargetStore` (SharedPreferences), because the channel has to outlive the
+process too, not only the activity.
+
+**Storing `access_hash` does not break the memory-only rule.** That rule exists
+because a hash belongs to a login. `UploadTargetStore` therefore records the
+account the hash was fetched under and refuses to restore it for a different one,
+and `consume` clears the record on the way out: a target that survived the process
+is used once and then re-fetched. A stale hash can cost one failed call that says
+"pick the channel again"; it cannot upload to the wrong place.
+
+**2. Closing the app asked for a login code while a session sat in the database.**
+`SessionChoice.decide` refused whenever the placeholder row was present alongside a
+real id — a rule I wrote in D-049 to avoid "guessing". The phone had exactly that
+pair (`6137268747, local-default`), so `ensureSession` returned null and the login
+screen appeared. That refusal protected nothing: the placeholder cannot be opened
+at all. The rule is now "exactly one *distinct real* id is restored", and the
+restore path reports why it failed instead of silently showing sign-in.
+
+Two of the new tests failed first time and both were right: a duplicated id read
+as two accounts (`distinct()` added), and the old `placeholderPlusARealAccount`
+test still asserted the behaviour that caused this report — that test was rewritten,
+with the device evidence in its comment.
+
+**Verified:** run `49147711164` — 6/6 green, Rust **342**, Kotlin **47 → 52**.
+**Not yet verified on the phone:** whether the picker now survives a genuine
+process death, and whether a cold start reaches the signed-in screen. Both need
+the new APK installed and the app backgrounded until Android kills it.

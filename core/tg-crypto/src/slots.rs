@@ -24,7 +24,7 @@
 
 use crate::{base64_decode, base64_encode, CoreError, CoreResult, Key32};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::Aes256Gcm;
 use serde::{Deserialize, Serialize};
 
 /// Bytes of a serialised slot (before hex encoding).
@@ -102,17 +102,18 @@ pub fn wrap_content_key(content_key: &Key32, material: &KeyMaterial) -> CoreResu
     let mut salt = [0u8; SLOT_SALT_LEN];
     let mut nonce_bytes = [0u8; 12];
     {
-        use rand::RngCore;
-        rand::rng().fill_bytes(&mut salt);
-        rand::rng().fill_bytes(&mut nonce_bytes);
+        getrandom::fill(&mut salt).expect("OS CSPRNG failed");
+        getrandom::fill(&mut nonce_bytes).expect("OS CSPRNG failed");
     }
     let (kind, kek, m, t, p) = derive_kek(material, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("aes key length".into()))?;
     let aad = slot_aad(kind);
+    let nonce = aes_gcm::Nonce::try_from(&nonce_bytes[..])
+        .map_err(|_| CoreError::InvalidArgument("aes-gcm nonce length".into()))?;
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &nonce,
             Payload {
                 msg: content_key.as_bytes(),
                 aad: &aad,
@@ -163,16 +164,17 @@ fn wrap_with_params(
     let mut salt = [0u8; SLOT_SALT_LEN];
     let mut nonce_bytes = [0u8; 12];
     {
-        use rand::RngCore;
-        rand::rng().fill_bytes(&mut salt);
-        rand::rng().fill_bytes(&mut nonce_bytes);
+        getrandom::fill(&mut salt).expect("OS CSPRNG failed");
+        getrandom::fill(&mut nonce_bytes).expect("OS CSPRNG failed");
     }
     let kek = crate::kdf::derive_content_key(pass, &salt, m_cost_kib, t_cost, p_cost)?;
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("aes key length".into()))?;
+    let nonce = aes_gcm::Nonce::try_from(&nonce_bytes[..])
+        .map_err(|_| CoreError::InvalidArgument("aes-gcm nonce length".into()))?;
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &nonce,
             Payload {
                 msg: content_key.as_bytes(),
                 aad: &slot_aad(SlotKind::Passphrase),
@@ -248,9 +250,11 @@ pub fn unwrap_content_key(slot: &WrappedSlot, material: &KeyMaterial) -> CoreRes
 
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("aes key length".into()))?;
+    let nonce = aes_gcm::Nonce::try_from(nonce_bytes)
+        .map_err(|_| CoreError::InvalidArgument("aes-gcm nonce length".into()))?;
     let plaintext = cipher
         .decrypt(
-            Nonce::from_slice(nonce_bytes),
+            &nonce,
             Payload {
                 msg: sealed,
                 aad: &slot_aad(kind),

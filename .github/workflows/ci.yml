@@ -141,13 +141,20 @@ jobs:
           set -uo pipefail
           mkdir -p "${CI_LOG_DIR}"
           SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
+          RND=$(ls -d ~/.cargo/registry/src/*/rand-0.10.* 2>/dev/null | head -1)
           {
-            echo "== message/*.rs files =="
-            ls "$SRC/src/message" 2>/dev/null
-            echo "== every pub fn in message/ mentioning media =="
-            grep -rn "pub fn " "$SRC/src/message" 2>/dev/null | grep -iE "media|document|downloadable" | head -20
-            echo "== Media enum =="
-            grep -rn "pub enum Media" -A 22 "$SRC/src/media" 2>/dev/null | head -28
+            echo "== rand 0.10 crate root =="
+            echo "path: $RND"
+            echo "-- lib.rs re-exports --"
+            grep -n "^pub use\|^pub mod" "$RND/src/lib.rs" 2>/dev/null | head -20
+            echo "-- where is RngCore --"
+            grep -rn "pub trait RngCore" "$RND/src" 2>/dev/null | head -3
+            echo "-- rng() signature --"
+            grep -rn "pub fn rng()" -A 3 "$RND/src" 2>/dev/null | head -8
+            echo "-- Fill trait --"
+            grep -rn "pub trait Fill" -A 12 "$RND/src" 2>/dev/null | head -16
+            echo "-- RngExt methods --"
+            grep -rn "pub trait RngExt" -A 10 "$RND/src" 2>/dev/null | head -14
           } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
 
       - name: cargo clippy
@@ -432,14 +439,28 @@ jobs:
               # Kotlin prints the location as `e: file:///.../Foo.kt:12:34 msg`.
               # Including the preceding lines is what turns "Unresolved
               # reference" into a fixable report.
-              grep -nE "^e: |Unresolved reference|Cannot access" "${CI_LOG_DIR}/gradle.log" \
+              # Not only Kotlin's `e:` lines: a *script compilation* failure in a
+              # .kts file prints `What went wrong:` and `Script compilation error:`
+              # and nothing matching `^e: `, so the whole report came back as a bare
+              # stack trace (run 49117509127) and the cause had to be guessed.
+              grep -nE "^e: |Unresolved reference|Cannot access|What went wrong|Script compilation error|Type mismatch|Caused by:" "${CI_LOG_DIR}/gradle.log" \
                 | head -20 > /tmp/errs || true
               while IFS=: read -r line _rest; do
                 sed -n "$((line > 2 ? line - 2 : 1)),$((line + 1))p" "${CI_LOG_DIR}/gradle.log"
                 echo "---"
               done < /tmp/errs | head -80
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee /tmp/fail-summary.md >> "$GITHUB_STEP_SUMMARY"
+            # The report pipeline only keeps the last 200 lines of each `*.log`,
+            # which for a Gradle stack trace is the *bottom* of the trace — the
+            # part with no information. This file is short and starts with the
+            # cause, so it survives into `ci-report.md` intact.
+            {
+              echo "## gradle failure, from the top"
+              echo '```text'
+              grep -nE "What went wrong|Script compilation error|^e: |Unresolved reference|Caused by:|BUILD FAILED" -A 3 "${CI_LOG_DIR}/gradle.log" | head -40
+              echo '```'
+            } > "${CI_LOG_DIR}/zz-gradle-cause.log"
             exit "$status"
           fi
 

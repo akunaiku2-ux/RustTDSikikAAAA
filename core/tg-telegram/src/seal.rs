@@ -17,7 +17,6 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand::RngCore;
 use tg_core_types::{CoreError, CoreResult};
 use zeroize::Zeroize;
 
@@ -51,7 +50,7 @@ impl SealKey {
     /// Generate a fresh random key from the OS CSPRNG.
     pub fn generate() -> Self {
         let mut bytes = [0u8; KEY_LEN];
-        rand::rng().fill_bytes(&mut bytes);
+        getrandom::fill(&mut bytes).expect("OS CSPRNG failed");
         Self(bytes)
     }
 
@@ -89,7 +88,7 @@ pub fn seal_frame(key: &SealKey, aad: &[u8], plaintext: &[u8]) -> CoreResult<Vec
         )));
     }
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut nonce_bytes);
+    getrandom::fill(&mut nonce_bytes).expect("OS CSPRNG failed");
 
     let ciphertext = key
         .cipher()

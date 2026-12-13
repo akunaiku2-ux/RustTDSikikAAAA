@@ -35,11 +35,24 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.11"
 base64 = "0.23"
-rand = "0.10"
+# Random bytes for keys, salts and nonces come from the OS CSPRNG directly.
+#
+# They used to come from `rand`, which cost a red pull request (run 49110560472):
+# 0.9 exposes `RngCore::fill_bytes`, 0.10 dropped `RngCore` entirely in favour of
+# `Fill`/`RngExt`, and this branch and `main` were pinned to different versions —
+# so a green push was a red merge. A crypto crate that has to track a moving
+# convenience API is a liability; `getrandom::fill` is the syscall underneath and
+# has been stable across all of it.
+getrandom = "0.4"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
-hkdf = "0.12"
+# hkdf 0.12 is built on `digest` 0.10, so it needs a `sha2` that speaks
+# `digest` 0.10. main bumped sha2 to 0.11 (upstream PR #2) without bumping hkdf,
+# so HKDF never compiled there: "the trait bound sha2::Sha256: OutputSizeUser is
+# not satisfied" (run 49114563087). Rather than pin the project to an older sha2,
+# take the hkdf line that matches 0.11.
+hkdf = "0.13"
 hmac = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

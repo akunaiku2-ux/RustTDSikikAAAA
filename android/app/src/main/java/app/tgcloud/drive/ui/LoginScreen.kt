@@ -295,11 +295,26 @@ fun LoginScreen(
         if (ui.accountId != null) return@LaunchedEffect
         val ids = CoreBridge.storedAccountIds()
         if (ids.isEmpty()) return@LaunchedEffect
-        val keys = credentials() ?: return@LaunchedEffect
-        // `ensureSession` opens the row this build wrote (accountKey); any other
-        // id is reported by Diagnostics and removed deliberately, not by launch.
-        val handle = CoreBridge.ensureSession(keys) ?: return@LaunchedEffect
-        if (!CoreBridge.isAuthorized()) return@LaunchedEffect
+        val keys = credentials()
+        if (keys == null) {
+            // Nothing to restore *with*, and that is worth saying: silently
+            // showing "sign in" is how a working session looks broken.
+            ui = ui.copy(message = "Stored session found, but this build has no credentials.")
+            return@LaunchedEffect
+        }
+        val handle = CoreBridge.ensureSession(keys)
+        if (handle == null) {
+            // Never silent: a launch that cannot restore must say where it
+            // stopped, or the screen claims "sign in" while a session sits there.
+            val why = CoreBridge.loadError?.takeIf { it.startsWith("ensureSession") }
+                ?: "stored session could not be opened"
+            ui = ui.copy(message = "Could not restore the stored session: $why")
+            return@LaunchedEffect
+        }
+        if (!CoreBridge.isAuthorized()) {
+            ui = ui.copy(message = "Stored session is no longer authorized by Telegram; sign in again.")
+            return@LaunchedEffect
+        }
         ui = ui.copy(accountId = accountIdOrNull(handle) ?: ids.first(), message = "")
     }
 
