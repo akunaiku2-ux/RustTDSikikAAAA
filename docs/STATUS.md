@@ -296,6 +296,22 @@ red, then the fix restored (`3503a27`) and CI went green. Run `49104510578`,
 **On the phone:** use *Remove stored session rows* (two taps, it names the rows)
 to delete the `local-default` debris — keep `6137268747`.
 
+### F10 — The round trip exists, and it measures bytes
+
+`SessionHandle::verify_upload_round_trip` seals nothing itself: it takes the
+sealed file, drives the parts to Telegram, reads the posted document back with
+`iter_download`, hashes the received bytes and compares them with the digest the
+caller computed over the file on disk. It returns both digests, both byte counts
+and the message id, so the screen can show a measurement instead of a verdict.
+
+Diagnostics has one new button, "Test upload + download (live)". It needs a chosen
+channel (the picker) and a live session; without either it says so in one sentence
+rather than failing silently.
+
+**Unverified on purpose:** nobody has pressed it yet. Until the phone shows matching
+digests, "the upload works" remains unsaid. Run `49108290324` — 6/6 green,
+Rust **341**, Kotlin **38 → 47**.
+
 ### F10 — The channel picker is wired
 
 Signed in → **Choose upload channel** → the list Telegram returns, as buttons.

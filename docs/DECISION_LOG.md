@@ -1634,3 +1634,41 @@ to tests that only agreed with the code; this one disagrees when the code is wro
 wrote; `6137268747` is the real session. The cleanup button is the correct tool —
 and it now names the rows and asks for a second tap (D-047), which is why this
 one can be deleted safely.
+
+## D-054 — The first live upload is a byte check, not a status code
+
+**Date:** 2026-12-13 · **Phase:** F10
+
+The whole point of this drive is "the file you get back is the file you put in".
+A Telegram upload that returns `Ok` proves one thing: the server accepted the
+request. It proves nothing about the bytes — a truncated send, a mixed-up offset,
+or a decrypt that reads the wrong window all return `Ok` too. The project rule
+since F6 has been that a crypto path is unproven until the bytes are compared;
+this is the same rule applied to the live network.
+
+**What was built.** `SessionHandle::verify_upload_round_trip` in `tg-ffi` does the
+whole cycle in one call and returns a `RoundTrip` record: both SHA-256 digests,
+both byte counts, the message id, and `ok`. `ok` is true **only** when the digest
+of the bytes fetched back equals the digest of the sealed file on disk. The digest
+is computed in Kotlin over the file and in Rust over the received buffer, by two
+independent implementations, so a shared bug does not produce a false match.
+
+**The download half.** The probe (`49106885086`) settled the shape rather than
+guessing: `Message::media() -> Option<Media>`, `Media::Document(Document)`, and
+`Document` implements `Downloadable`, so `client.iter_download(&document)` walks
+the file back with no manual `InputFileLocation` construction. Three probe runs
+were spent because the first two grepped the wrong files for a method that lives
+in `message/message.rs` — the lesson from D-053 holds: find it, then use it.
+
+**The button.** Diagnostics → "Test upload + download (live)" seals 200 KB of
+deterministic bytes, sends them to the channel chosen in the picker, fetches the
+document back and prints `sha256 <12 hex> on both sides, message <id>`. A failure
+prints both digests so a mismatch is visible as a mismatch and not as a vague
+"sorry". Nine Kotlin tests cover the sentences (`UploadFailureTextTest`): every
+Telegram identifier is mapped to an action, and a test asserts the raw string
+never reaches the screen.
+
+**What this does not prove yet.** No file has been uploaded by this app. The
+button exists and CI is green (`49108290324`, Rust 341, Kotlin **47**); the claim
+"upload works" waits for the phone to press it and show matching digests in
+`TGVault_TEST`.
