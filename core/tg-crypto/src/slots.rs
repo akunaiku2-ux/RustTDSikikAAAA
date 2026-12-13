@@ -24,7 +24,7 @@
 
 use crate::{base64_decode, base64_encode, CoreError, CoreResult, Key32};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::Aes256Gcm;
 use serde::{Deserialize, Serialize};
 
 /// Bytes of a serialised slot (before hex encoding).
