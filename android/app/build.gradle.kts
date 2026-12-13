@@ -8,8 +8,18 @@ android {
     // 37.2, not 37: the Compose 1.14 alphas that main's dependency bump pulled in
     // declare `minCompileSdk 37.2`, and a plain 37 fails `checkDebugAarMetadata`
     // with eight "requires ... compile against version 37.2 or later" errors
-    // (run 49116645817). A minor SDK revision is a real value here, not a typo.
-    compileSdk = 37.2
+    // (run 49116645817).
+    //
+    // The minor level cannot be written as `compileSdk = 37.2` — that is a Double
+    // and AGP wants `Int?`, which reads as "Script compilation error" / "Assignment
+    // type mismatch" with no hint that a different form exists (runs 49119322498,
+    // 49118741676). AGP 9 expresses it in the block form, and the integer setter is
+    // deprecated in 9 and removed in 10.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "app.tgcloud.drive"
