@@ -62,8 +62,7 @@ pub fn seal(request: SealRequest<'_>) -> CoreResult<SealedObject> {
 
     let mut prefix = [0u8; crate::NONCE_PREFIX_LEN];
     {
-        use rand::{Rng, RngCore};
-        rand::rng().fill_bytes(&mut prefix);
+        getrandom::fill(&mut prefix).expect("OS CSPRNG failed");
     }
 
     let name_ct = xor_keystream(&content_key, &prefix, request.name.as_bytes())?;

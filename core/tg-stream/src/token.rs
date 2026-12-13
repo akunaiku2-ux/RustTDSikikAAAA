@@ -15,7 +15,6 @@
 //!   process is a token an attacker can read out of a backup.
 
 use base64::Engine;
-use rand::{Rng, RngCore};
 
 /// Number of random bytes in a token (43 base64url characters after encoding).
 pub const TOKEN_BYTES: usize = 32;
@@ -28,7 +27,7 @@ impl SessionToken {
     /// Mint a fresh token.
     pub fn generate() -> Self {
         let mut bytes = [0u8; TOKEN_BYTES];
-        rand::rng().fill_bytes(&mut bytes);
+        getrandom::fill(&mut bytes).expect("OS CSPRNG failed");
         Self(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
     }
 

@@ -102,9 +102,8 @@ pub fn wrap_content_key(content_key: &Key32, material: &KeyMaterial) -> CoreResu
     let mut salt = [0u8; SLOT_SALT_LEN];
     let mut nonce_bytes = [0u8; 12];
     {
-        use rand::{Rng, RngCore};
-        rand::rng().fill_bytes(&mut salt);
-        rand::rng().fill_bytes(&mut nonce_bytes);
+        getrandom::fill(&mut salt).expect("OS CSPRNG failed");
+        getrandom::fill(&mut nonce_bytes).expect("OS CSPRNG failed");
     }
     let (kind, kek, m, t, p) = derive_kek(material, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
@@ -163,9 +162,8 @@ fn wrap_with_params(
     let mut salt = [0u8; SLOT_SALT_LEN];
     let mut nonce_bytes = [0u8; 12];
     {
-        use rand::{Rng, RngCore};
-        rand::rng().fill_bytes(&mut salt);
-        rand::rng().fill_bytes(&mut nonce_bytes);
+        getrandom::fill(&mut salt).expect("OS CSPRNG failed");
+        getrandom::fill(&mut nonce_bytes).expect("OS CSPRNG failed");
     }
     let kek = crate::kdf::derive_content_key(pass, &salt, m_cost_kib, t_cost, p_cost)?;
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())

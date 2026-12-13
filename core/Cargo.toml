@@ -35,12 +35,15 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 base64 = "0.22"
-# `>=0.9, <0.11`: both resolve. 0.10 moved the byte-filling methods behind
-# `RngCore` and dropped the implicit re-export that made `rand::rng().fill_bytes()`
-# compile under 0.9 alone. Pinning either version makes this branch and `main`
-# disagree about a trait import, which is exactly how a green push became a red
-# pull request (run 49110560472).
-rand = ">=0.9, <0.11"
+# Random bytes for keys, salts and nonces come from the OS CSPRNG directly.
+#
+# They used to come from `rand`, which cost a red pull request (run 49110560472):
+# 0.9 exposes `RngCore::fill_bytes`, 0.10 dropped `RngCore` entirely in favour of
+# `Fill`/`RngExt`, and this branch and `main` were pinned to different versions —
+# so a green push was a red merge. A crypto crate that has to track a moving
+# convenience API is a liability; `getrandom::fill` is the syscall underneath and
+# has been stable across all of it.
+getrandom = "0.4"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
