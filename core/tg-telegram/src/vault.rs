@@ -139,6 +139,42 @@ impl SessionVault {
         Ok(moved.then(|| to.to_string()))
     }
 
+    /// Re-store an already-unsealed snapshot under a different account id.
+    ///
+    /// Why not rename the row: the account id is the **AAD** of the sealed frame
+    /// (`session_aad`: `"tg-session:<id>"`). Moving the bytes to another id makes
+    /// them fail authentication — which a test caught before it shipped, and
+    /// which is the protection working as designed: a blob copied into another
+    /// account's row must not open.
+    ///
+    /// So the caller passes the snapshot it already holds in memory (the live
+    /// session), this writes it sealed under `to`, and only then removes `from`.
+    /// A failure at any step leaves the old row readable.
+    pub fn restash(
+        &self,
+        from: &str,
+        to: &str,
+        snapshot: &SessionSnapshot,
+        now_ms: u64,
+    ) -> CoreResult<()> {
+        if to.trim().is_empty() {
+            return Err(CoreError::InvalidArgument(
+                "the real account id must not be empty".into(),
+            ));
+        }
+        let target = SessionVault {
+            conn: Arc::clone(&self.conn),
+            key: Arc::clone(&self.key),
+            account_id: to.to_string(),
+        };
+        target.store(snapshot, now_ms)?;
+        // Old row removed only after the new one exists.
+        if from != to {
+            self.with_conn(|conn| SessionStore::new(conn)?.delete(from))?;
+        }
+        Ok(())
+    }
+
     /// Presence/age check without materialising or unsealing the blob.
     pub fn status(&self) -> CoreResult<crate::session_store::SessionLookup> {
         self.with_conn(|conn| SessionStore::new(conn)?.lookup(&self.account_id))

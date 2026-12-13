@@ -268,6 +268,43 @@ impl SessionHandle {
     }
 
     /// Step 3: submit the 2FA password.
+    /// Move the live session to its real Telegram account id.
+    ///
+    /// `open_session_at` stores the session under a caller-chosen id *before*
+    /// login, because the Telegram id is not known until the sign-in completes.
+    /// Left alone that placeholder is what the user sees ("Stored session rows:
+    /// local-default") and what a second account would collide with.
+    ///
+    /// **The sealed bytes are not moved.** The account id is the AAD of the
+    /// sealed frame (`session_aad` = `"tg-session:<id>"`), so copying a blob to
+    /// another id makes it fail authentication — that protection is correct.
+    /// Instead the snapshot this live session already holds is sealed again
+    /// under the real id, and only then is the old row removed.
+    ///
+    /// Call after a successful sign-in, with the id the client returned. The
+    /// sealed row is written under `to`; the caller's next launch opens `to`.
+    pub fn adopt_account_id(
+        &self,
+        db_path: String,
+        keys: SessionKeys,
+        from: String,
+        to: String,
+    ) -> Result<String, BridgeError> {
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return Err(BridgeError::InvalidArgument {
+                reason: "account ids must not be empty".into(),
+            });
+        }
+        self.with_live(|live| {
+            let snapshot = live.session.current_snapshot().map_err(storage)?;
+            let vault = keys.vault(&db_path, &from)?;
+            vault
+                .restash(&from, &to, &snapshot, tg_telegram::unix_now_ms())
+                .map_err(storage)?;
+            Ok(to.clone())
+        })
+    }
+
     pub fn submit_password(&self, password: String) -> Result<LoginStepResult, BridgeError> {
         self.with_live(|live| {
             match live
@@ -617,42 +654,6 @@ pub fn stored_account_ids(db_path: String) -> Result<Vec<String>, BridgeError> {
     let conn = open_store(&db_path)?;
     let store = tg_telegram::SessionStore::new(&conn).map_err(storage)?;
     store.stored_account_ids().map_err(storage)
-}
-
-/// Give a just-signed-in session its real account id.
-///
-/// `open_session_at` stores the session under a caller-chosen id *before* login,
-/// because the Telegram id is not known until the sign-in completes. Left alone
-/// that placeholder is what the user sees ("Stored session rows: local-default")
-/// and what a second account would collide with.
-///
-/// Called after a successful sign-in with the id the client returned. The sealed
-/// bytes are not touched — the seal key does not depend on the account id — and
-/// an existing row under the target id is refused rather than overwritten.
-///
-/// Returns the id the session is now stored under, or `None` when there was no
-/// row to move (nothing was pending).
-#[uniffi::export]
-pub fn adopt_account_id(
-    db_path: String,
-    keys: SessionKeys,
-    from: String,
-    to: String,
-) -> Result<Option<String>, BridgeError> {
-    if to.trim().is_empty() {
-        return Err(BridgeError::InvalidArgument {
-            reason: "the real account id must not be empty".into(),
-        });
-    }
-    if from.trim().is_empty() {
-        return Err(BridgeError::InvalidArgument {
-            reason: "the stored account id must not be empty".into(),
-        });
-    }
-    let vault = keys.vault(&db_path, &from)?;
-    vault
-        .adopt_account_id(&from, &to, tg_telegram::unix_now_ms())
-        .map_err(storage)
 }
 
 /// Delete the stored session for `account_id`. Returns true when a row was
@@ -1061,10 +1062,13 @@ mod tests {
         }
     }
     #[test]
-    fn adopting_the_real_account_id_keeps_the_session_readable() {
-        let dir = std::env::temp_dir().join(format!("tgffi-adopt-{}", std::process::id()));
+    fn copying_sealed_bytes_to_another_id_must_fail_authentication() {
+        // This is the reason the fix is *not* a row rename. The account id is the
+        // AAD of the frame, so a blob moved to another id must not open. Pinned
+        // as a test so nobody "simplifies" the fix back into a rename.
+        let dir = std::env::temp_dir().join(format!("tgffi-aad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("adopt.db").to_string_lossy().to_string();
+        let db = dir.join("aad.db").to_string_lossy().to_string();
         let _ = std::fs::remove_file(&db);
 
         let keys = SessionKeys {
@@ -1072,44 +1076,73 @@ mod tests {
             api_hash: "0123456789abcdef0123456789abcdef".into(),
             seal_key: vec![5u8; 32],
         };
-
-        // A session written under the placeholder id, exactly like a real build
-        // does before it knows the Telegram id.
         let placeholder = keys.vault(&db, "local-default").unwrap();
-        let snapshot = tg_telegram::SessionSnapshot::from_default_session_data();
-        placeholder.store(&snapshot, 1_000).unwrap();
-        assert!(placeholder.load().unwrap().is_some());
+        placeholder
+            .store(&tg_telegram::SessionSnapshot::from_default_session_data(), 1_000)
+            .unwrap();
 
-        let moved = adopt_account_id(
-            db.clone(),
-            keys.clone(),
-            "local-default".into(),
-            "6137268747".into(),
-        )
-        .expect("adopt succeeds");
-        assert_eq!(moved.as_deref(), Some("6137268747"));
+        // Steal the sealed bytes into another account's row, exactly what a
+        // "rename" does.
+        let bytes = {
+            let conn = open_store(&db).unwrap();
+            let store = tg_telegram::SessionStore::new(&conn).unwrap();
+            store.get("local-default").unwrap().unwrap()
+        };
+        {
+            let conn = open_store(&db).unwrap();
+            let store = tg_telegram::SessionStore::new(&conn).unwrap();
+            store
+                .put(
+                    "6137268747",
+                    &tg_telegram::SealedSession::new(bytes),
+                    1_000,
+                )
+                .unwrap();
+        }
 
-        // The row is under the real id, and it still opens with the same key.
         let real = keys.vault(&db, "6137268747").unwrap();
-        assert!(real.status().unwrap() != tg_telegram::SessionLookup::Missing);
+        assert!(
+            real.load().is_err(),
+            "a sealed session must not open under a different account id"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restashing_under_the_real_id_keeps_the_session_readable() {
+        // The correct path: re-seal the snapshot the live session holds under the
+        // real id, then drop the placeholder row.
+        let dir = std::env::temp_dir().join(format!("tgffi-restash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("restash.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&db);
+
+        let keys = SessionKeys {
+            api_id: 12345,
+            api_hash: "0123456789abcdef0123456789abcdef".into(),
+            seal_key: vec![6u8; 32],
+        };
+        let snapshot = tg_telegram::SessionSnapshot::from_default_session_data();
+        let placeholder = keys.vault(&db, "local-default").unwrap();
+        placeholder.store(&snapshot, 1_000).unwrap();
+        let readable = placeholder.load().unwrap();
+        assert!(readable.is_some());
+
+        // What a live session does after a successful sign-in.
+        placeholder
+            .restash("local-default", "6137268747", &snapshot, 2_000)
+            .expect("restash succeeds");
+
+        let real = keys.vault(&db, "6137268747").unwrap();
         assert!(
             real.load().unwrap().is_some(),
-            "the sealed session must still unseal after adopting the real id"
+            "the session must still open under the real id"
         );
-        // The placeholder is gone.
         let old = keys.vault(&db, "local-default").unwrap();
-        assert_eq!(old.status().unwrap(), tg_telegram::SessionLookup::Missing);
-
-        // Nothing left to adopt the second time.
         assert_eq!(
-            adopt_account_id(
-                db.clone(),
-                keys.clone(),
-                "local-default".into(),
-                "6137268747".into()
-            )
-            .unwrap(),
-            None
+            old.status().unwrap(),
+            tg_telegram::SessionLookup::Missing,
+            "the placeholder row is gone, not duplicated"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
