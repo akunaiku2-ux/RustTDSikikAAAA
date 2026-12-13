@@ -1833,3 +1833,42 @@ storage rejects a request carrying both its SAS token and ours.
 **Not yet verified on the phone:** that the updater actually installs (it needs the
 `REQUEST_INSTALL_PACKAGES` grant, which the system asks for once), and that an update
 lands on the session intact.
+
+## D-058 — The manifest is written before the first part, and only dropped after the bytes prove it
+
+**Date:** 2026-12-14 · **Phase:** F10+ · **Evidence:** run `49161345561`, gate `gate-multipart`
+
+A multi-part upload has a failure mode a single-part one cannot have. Forty parts go
+to forty messages, and the manifest is the only thing that says which message holds
+bytes 3,670,016 through 4,194,304. If the manifest is lost the file is not lost — it
+is *unreadable*, which is worse, because the bytes are still on Telegram and nothing
+points at them.
+
+So the ordering in `FileUploadFlow` is a requirement, not an implementation detail:
+
+1. **Save before the first part.** A manifest written after the upload would be
+   useless precisely in the failure it exists for.
+2. **Save after every batch,** next to a `flushSession()`. A kill costs one batch of
+   four parts, not the file.
+3. **Clear only on a matched digest.** Not on "the upload returned Ok", and not on
+   "all parts have message ids". An id means Telegram accepted a part; only the
+   round trip means the part came back a part.
+4. **Read on every app start.** A file uploaded before a restart is the case this
+   exists for, so loading it only after an upload would leave the restore path dead.
+
+The file is written through a temp file and a rename, because a half-written JSON
+that parses as "no manifest" silently destroys the index it was meant to preserve.
+
+**Second decision in the same commit:** `upload_manifest_json` used to call
+`source_still_matches`, which hashes the whole file — on *every* batch. A 100 MB
+upload in 25 batches read 2.5 GB of local disk to regenerate data it already had.
+The check was not dropped, it moved to where it belongs: `upload_file` verifies the
+source against the manifest once before sending, and
+`verify_multipart_round_trip` proves the bytes at the end. Re-reading a file to
+format the index of that same file was cost without evidence.
+
+**A test that was wrong first.** The first CI run was red because the new test wrote
+a 1.5 MB file and asked for 1.5 MB parts, expecting three parts. It compared the
+part size with itself. The test now builds a 192 KiB file in 64 KiB parts — three by
+arithmetic, not by hope. Kept here because "the test was wrong, the code was right"
+is worth as much as the reverse, and the red run is part of the record.
