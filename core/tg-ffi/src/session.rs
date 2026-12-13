@@ -368,6 +368,7 @@ impl SessionHandle {
             {
                 return Ok(UploadProgress::refused(
                     "source_changed",
+                    true,
                     "the file does not match the supplied digest".into(),
                     &upload::status_of(&planned),
                 ));
@@ -378,6 +379,7 @@ impl SessionHandle {
             if !upload::source_still_matches(&restored, &request.sealed_path)? {
                 return Ok(UploadProgress::refused(
                     "source_changed",
+                    true,
                     "the file changed since it was planned; start a new upload".into(),
                     &upload::status_of(&restored),
                 ));
@@ -412,6 +414,7 @@ impl SessionHandle {
                 // message ids already obtained; `manifest` still holds them.
                 Ok(UploadProgress::refused(
                     "permanent",
+                    true,
                     format!("upload could not continue: {e}"),
                     &upload::status_of(&manifest),
                 ))
@@ -539,10 +542,15 @@ impl UploadProgress {
     }
 
     /// The same shape for a call that could not even start.
-    fn refused(stop: &str, message: String, status: &UploadStatus) -> Self {
+    ///
+    /// `fatal` is passed by the caller rather than assumed: a `refused` record
+    /// is used for both "the file changed, stop" and "nothing happened, try
+    /// again", and hard-coding `true` made a retryable refusal look permanent
+    /// (a queue entry would then sit in `Failed` forever).
+    fn refused(stop: &str, fatal: bool, message: String, status: &UploadStatus) -> Self {
         Self {
             stop: stop.to_string(),
-            fatal: true,
+            fatal,
             retry_after_secs: None,
             message,
             name: status.name.clone(),
@@ -895,7 +903,7 @@ mod tests {
         std::fs::write(&path, vec![2u8; 40_000]).unwrap();
         let m = plan_upload("f.bin", &path.to_string_lossy(), 10_000).unwrap();
         let status = status_of(&m);
-        let progress = UploadProgress::refused("transient", "test".into(), &status);
+        let progress = UploadProgress::refused("transient", false, "test".into(), &status);
         assert!(!progress.fatal);
         assert_eq!(progress.uploaded_parts, 0);
         assert_eq!(progress.total_parts, 4);
