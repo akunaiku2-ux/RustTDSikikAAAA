@@ -151,8 +151,10 @@ jobs:
             grep -rn "pub trait RngCore" "$RND/src" 2>/dev/null | head -3
             echo "-- rng() signature --"
             grep -rn "pub fn rng()" -A 3 "$RND/src" 2>/dev/null | head -8
-            echo "-- fill_bytes on RngCore --"
-            grep -rn "fn fill_bytes" "$RND/src" 2>/dev/null | head -3
+            echo "-- Fill trait --"
+            grep -rn "pub trait Fill" -A 12 "$RND/src" 2>/dev/null | head -16
+            echo "-- RngExt methods --"
+            grep -rn "pub trait RngExt" -A 10 "$RND/src" 2>/dev/null | head -14
           } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
 
       - name: cargo clippy
