@@ -293,7 +293,10 @@ impl GrammersClient {
         const MAX_DIALOGS: usize = 200;
         let mut seen = 0usize;
         loop {
-            let next = dialogs.next().await.map_err(|e| TgError::from_invocation(&e))?;
+            let next = dialogs
+                .next()
+                .await
+                .map_err(|e| TgError::from_invocation(&e))?;
             let Some(dialog) = next else { break };
             seen += 1;
             if seen > MAX_DIALOGS {
