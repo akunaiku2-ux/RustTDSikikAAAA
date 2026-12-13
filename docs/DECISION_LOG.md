@@ -1783,3 +1783,53 @@ with the device evidence in its comment.
 **Not yet verified on the phone:** whether the picker now survives a genuine
 process death, and whether a cold start reaches the signed-in screen. Both need
 the new APK installed and the app backgrounded until Android kills it.
+
+## D-057 — One signing key and a self-update, because "install and uninstall" was the bug
+
+**Date:** 2026-12-14 · **Phase:** F10+ · **Evidence:** device report R15
+
+The user said it plainly: *"saya cape instal copot dan instal copot aplikasi."* That
+is a defect report about the delivery mechanism, not a complaint about testing. Every
+build was a manual download, and every install required an uninstall, and an
+uninstall deletes the app's data — the Telegram session — so every round trip cost a
+fresh login.
+
+**Cause, measured not assumed.** Each CI runner generated its own debug keystore, so
+three consecutive runs signed with three different certificates
+(`ff46cf78`, `fb61e17c`, `d11279f6`). Android refuses to install one over the other.
+The `.agent` package suffix had already made old and new builds coexist, which
+avoided deletion but not the forced login.
+
+**Fix: a stable key.** `ci/signing/ci-agent.p12` — a test key, RSA 2048, empty
+password, self-signed, valid 10 years, certificate SHA-256
+`7FAE27B78E192CF3A979B9E8885E27CC03DAA38266DC701044F95799DD2E1812`. CI installs it
+and `apk-verify` now **fails** when the built APK's certificate does not match it, so
+this cannot regress silently. Verified in run `49152226472`: `stable signing key:
+matches (7FAE27B78E192CF3…)`.
+
+**Two things the key must not touch.** It is not the release key: the Gradle config
+uses its own `CI_KEYSTORE_FILE` / `CI_KEY_ALIAS` variables, because `KEYSTORE_FILE`
+means "the user's release keystore" and sharing the name would have signed a release
+with this test key — silently, since both paths only check "is it set". And it is
+revisitable: CI prefers `secrets.CI_KEYSTORE_B64` when that secret exists, so moving
+the key off the public repository requires no workflow change.
+
+**Accepted cost.** The repository is public, so the key is public, so anyone can sign
+an APK Android will accept as an update of `app.tgcloud.drive.agent`. Same class of
+accepted risk as D-045, and the same revisit condition: if this build is ever shared,
+the key moves to a secret. The alternative — rotating per run — is paid on every
+install, and was costing the user real time.
+
+**And the install itself is now in the app.** Diagnostics → *Check for update &
+install* fetches the artifact of the newest successful CI run, checks it
+([`UpdateInstaller.verdict`], six tests), and hands it to `PackageInstaller`. Refusals
+are sentences: not an APK, wrong package, already up to date. Two details that would
+otherwise have shipped broken: `HttpURLConnection` does not follow a redirect that
+changes host — which is exactly what the GitHub artifact endpoint does — so the hop is
+followed by hand, and the bearer token is sent only to `api.github.com` because blob
+storage rejects a request carrying both its SAS token and ours.
+
+**Verified:** run `49152226472` — 6/6 green, Rust 342, Kotlin **52 → 58**.
+**Not yet verified on the phone:** that the updater actually installs (it needs the
+`REQUEST_INSTALL_PACKAGES` grant, which the system asks for once), and that an update
+lands on the session intact.
