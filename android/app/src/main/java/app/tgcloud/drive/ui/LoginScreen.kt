@@ -279,6 +279,7 @@ fun actionsFor(state: LoginUi): LoginActions = when (state.step) {
 fun LoginScreen(
     modifier: Modifier = Modifier,
     onOpenDiagnostics: () -> Unit = {},
+    onOpenChannelPicker: () -> Unit = {},
 ) {
     var ui by remember { mutableStateOf(LoginUi()) }
     val actions = actionsFor(ui)
@@ -397,6 +398,13 @@ fun LoginScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (ui.busy) "Working…" else actions.primaryLabel)
+            }
+        }
+
+        // Only meaningful when signed in: it asks Telegram for the channel list.
+        if (ui.accountId != null) {
+            Button(onClick = onOpenChannelPicker, modifier = Modifier.fillMaxWidth()) {
+                Text("Choose upload channel")
             }
         }
 

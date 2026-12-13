@@ -41,6 +41,8 @@ import app.tgcloud.drive.bridge.ffi.KeyInput
 import app.tgcloud.drive.bridge.ffi.SealOptions
 import app.tgcloud.drive.bridge.ffi.SealedInfo
 import app.tgcloud.drive.bridge.ffi.SessionKeys
+import app.tgcloud.drive.bridge.ffi.UploadTarget
+import app.tgcloud.drive.ui.ChannelPickerScreen
 import app.tgcloud.drive.ui.LoginScreen
 import app.tgcloud.drive.ui.TgCloudTheme
 
@@ -77,15 +79,35 @@ class MainActivity : ComponentActivity() {
                     var showHome by androidx.compose.runtime.remember {
                         androidx.compose.runtime.mutableStateOf(false)
                     }
-                    if (showHome) {
-                        HomeScreen(
+                    var showPicker by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf(false)
+                    }
+                    var chosenTarget by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf<String?>(null)
+                    }
+                    when {
+                        showHome -> HomeScreen(
                             modifier = Modifier.padding(innerPadding),
                             onBack = { showHome = false },
                         )
-                    } else {
-                        LoginScreen(
+                        showPicker -> ChannelPickerScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onBack = { showPicker = false },
+                            onChosen = { title, id, hash ->
+                                // Remembered in memory only; the ids are
+                                // session-bound, so they are re-fetched rather
+                                // than trusted from disk later.
+                                chosenTarget = "$title ($id)"
+                                CoreBridge.setUploadTarget(
+                                    UploadTarget(channelId = id, accessHash = hash)
+                                )
+                                showPicker = false
+                            },
+                        )
+                        else -> LoginScreen(
                             modifier = Modifier.padding(innerPadding),
                             onOpenDiagnostics = { showHome = true },
+                            onOpenChannelPicker = { showPicker = true },
                         )
                     }
                 }

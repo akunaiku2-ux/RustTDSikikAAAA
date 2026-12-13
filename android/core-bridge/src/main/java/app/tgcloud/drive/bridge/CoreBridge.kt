@@ -1,6 +1,7 @@
 package app.tgcloud.drive.bridge
 
 import android.content.Context
+import app.tgcloud.drive.bridge.ffi.ChannelChoice
 import app.tgcloud.drive.bridge.ffi.ClassificationDto
 import app.tgcloud.drive.bridge.ffi.CoreStatus
 import app.tgcloud.drive.bridge.ffi.InputCheck
@@ -625,6 +626,41 @@ object CoreBridge {
         } catch (t: Throwable) {
             recordFailure("storedAccountIds", t)
             emptyList()
+        }
+    }
+
+    /**
+     * Where uploads go, chosen by the user from [listChannels].
+     *
+     * Held in memory only: an `access_hash` is bound to the session that obtained
+     * it, so persisting one and reusing it after a re-login would fail in a way
+     * that looks like a permission bug. Re-pick after signing in again.
+     */
+    @Volatile
+    var uploadTarget: app.tgcloud.drive.bridge.ffi.UploadTarget? = null
+        private set
+
+    /** Set (or clear) the upload target from the picker. */
+    fun setUploadTarget(target: app.tgcloud.drive.bridge.ffi.UploadTarget?) {
+        uploadTarget = target
+    }
+
+    /**
+     * Ask Telegram which channels this account can post to.
+     *
+     * The first call here that reaches the network for something other than
+     * sign-in. Returns a result rather than throwing: "Telegram refused / the
+     * network died" is information the picker must show, and an empty list would
+     * be indistinguishable from "you have no channels".
+     */
+    suspend fun listChannels(): Result<List<ChannelChoice>> = withContext(Dispatchers.IO) {
+        val handle = loginSession
+            ?: return@withContext Result.failure(IllegalStateException("no open session"))
+        try {
+            Result.success(handle.listChannels())
+        } catch (t: Throwable) {
+            recordFailure("listChannels", t)
+            Result.failure(t)
         }
     }
 
