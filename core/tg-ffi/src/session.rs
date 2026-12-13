@@ -350,37 +350,32 @@ impl SessionHandle {
     /// `expected_sha256` is the plaintext digest to verify the source against on
     /// a resume; pass `""` on the first call (it is computed and returned in the
     /// manifest).
-    pub fn upload_file(
-        &self,
-        sealed_path: String,
-        name: String,
-        target: UploadTarget,
-        part_bytes: u64,
-        max_parts: u32,
-        manifest_json: String,
-        expected_sha256: String,
-    ) -> Result<UploadProgress, BridgeError> {
+    pub fn upload_file(&self, request: UploadRequest) -> Result<UploadProgress, BridgeError> {
         let mut guard = self.lock()?;
         let live = guard.as_mut().ok_or_else(closed)?;
 
         // A resume is only trustworthy when the file on disk still hashes to
         // what the manifest says; otherwise the parts would describe a
         // different file and the download would silently assemble garbage.
-        let mut manifest = if manifest_json.trim().is_empty() {
-            let planned = upload::plan_upload(&name, &sealed_path, part_bytes)?;
-            if !expected_sha256.trim().is_empty() {
-                if !planned.source_matches(planned.total_bytes, expected_sha256.trim())? {
-                    return Ok(UploadProgress::refused(
-                        "source_changed",
-                        "the file does not match the supplied digest".into(),
-                        &upload::status_of(&planned),
-                    ));
-                }
+        let mut manifest = if request.manifest_json.trim().is_empty() {
+            let planned = upload::plan_upload(
+                &request.name,
+                &request.sealed_path,
+                request.part_bytes_or_default(),
+            )?;
+            if !request.expected_sha256.trim().is_empty()
+                && !planned.source_matches(planned.total_bytes, request.expected_sha256.trim())?
+            {
+                return Ok(UploadProgress::refused(
+                    "source_changed",
+                    "the file does not match the supplied digest".into(),
+                    &upload::status_of(&planned),
+                ));
             }
             planned
         } else {
-            let restored = upload::manifest_from_json(&manifest_json)?;
-            if !upload::source_still_matches(&restored, &sealed_path)? {
+            let restored = upload::manifest_from_json(&request.manifest_json)?;
+            if !upload::source_still_matches(&restored, &request.sealed_path)? {
                 return Ok(UploadProgress::refused(
                     "source_changed",
                     "the file changed since it was planned; start a new upload".into(),
@@ -393,11 +388,10 @@ impl SessionHandle {
         let client = GrammersClient::from_client(
             live.login.client().clone(),
             tg_telegram::PostTarget {
-                channel_id: target.channel_id,
-                access_hash: target.access_hash,
+                channel_id: request.target.channel_id,
+                access_hash: request.target.access_hash,
             },
         );
-        let status_before = upload::status_of(&manifest);
 
         // `block_on` is correct here: this runtime is owned by `Live` and the
         // caller already moved work off the UI thread. Spawning would return a
@@ -405,9 +399,9 @@ impl SessionHandle {
         let outcome = live.runtime.block_on(upload::drive(
             &client,
             &mut manifest,
-            tg_core_types::ChannelId(target.channel_id),
-            &sealed_path,
-            max_parts.max(1),
+            tg_core_types::ChannelId(request.target.channel_id),
+            &request.sealed_path,
+            request.max_parts.max(1),
         ));
 
         match outcome {
@@ -415,8 +409,7 @@ impl SessionHandle {
             Err(e) => {
                 // A manifest-level error (a part that was already marked, a
                 // corrupt plan) is fatal for this call but must not lose the
-                // message ids already obtained.
-                let _ = status_before;
+                // message ids already obtained; `manifest` still holds them.
                 Ok(UploadProgress::refused(
                     "permanent",
                     format!("upload could not continue: {e}"),
@@ -434,26 +427,26 @@ impl SessionHandle {
     /// to marshal a few thousand parts on every tick.
     pub fn upload_manifest_json(
         &self,
-        sealed_path: String,
-        name: String,
-        part_bytes: u64,
-        manifest_json: String,
-        expected_sha256: String,
+        request: UploadRequest,
     ) -> Result<String, BridgeError> {
-        let manifest = if manifest_json.trim().is_empty() {
-            upload::plan_upload(&name, &sealed_path, part_bytes)?
+        let manifest = if request.manifest_json.trim().is_empty() {
+            upload::plan_upload(
+                &request.name,
+                &request.sealed_path,
+                request.part_bytes_or_default(),
+            )?
         } else {
-            let restored = upload::manifest_from_json(&manifest_json)?;
-            if !upload::source_still_matches(&restored, &sealed_path)? {
+            let restored = upload::manifest_from_json(&request.manifest_json)?;
+            if !upload::source_still_matches(&restored, &request.sealed_path)? {
                 return Err(BridgeError::InvalidArgument {
                     reason: "the file changed since it was planned".into(),
                 });
             }
             restored
         };
-        if !expected_sha256.trim().is_empty()
-            && !manifest.source_matches(manifest.total_bytes, expected_sha256.trim())?
-        {
+        let check = !request.expected_sha256.trim().is_empty()
+            && !manifest.source_matches(manifest.total_bytes, request.expected_sha256.trim())?;
+        if check {
             return Err(BridgeError::InvalidArgument {
                 reason: "the file does not match the supplied digest".into(),
             });
@@ -472,6 +465,39 @@ impl SessionHandle {
 pub struct UploadTarget {
     pub channel_id: i64,
     pub access_hash: i64,
+}
+
+/// Everything one upload call needs, as a record.
+///
+/// Eight positional arguments across the FFI boundary is how `sealed_path` and
+/// `name` get swapped without a compile error, so they are named fields here.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UploadRequest {
+    /// Path of the sealed (`.tgce`) file to send.
+    pub sealed_path: String,
+    /// Display name the parts are posted under.
+    pub name: String,
+    /// Where to post.
+    pub target: UploadTarget,
+    /// Plaintext bytes per part; `0` uses the transfer crate's default.
+    pub part_bytes: u64,
+    /// Bound on parts per call; `0` is treated as 1.
+    pub max_parts: u32,
+    /// `""` to start fresh, or a manifest from a previous call to resume.
+    pub manifest_json: String,
+    /// Plaintext digest to verify a resume against; `""` on the first call.
+    pub expected_sha256: String,
+}
+
+impl UploadRequest {
+    /// Bytes per part, with `0` meaning the documented default.
+    fn part_bytes_or_default(&self) -> u64 {
+        if self.part_bytes == 0 {
+            tg_transfer::upload::DEFAULT_PART_BYTES
+        } else {
+            self.part_bytes
+        }
+    }
 }
 
 /// Outcome of one live upload step, in the vocabulary the UI needs.
