@@ -528,7 +528,7 @@ impl SessionHandle {
                 Err(e) => {
                     return Ok(RoundTrip::failed(
                         format!("upload succeeded but download failed: {}", e.message),
-                        local_sealed_sha256,
+                        &local_sealed_sha256,
                         "",
                         0,
                     ))
@@ -545,7 +545,7 @@ impl SessionHandle {
                 bytes_downloaded: remote.len() as u64,
                 local_sha256: local_sealed_sha256,
                 remote_sha256: remote_sha,
-                message_id: message_id,
+                message_id,
                 detail: if matches {
                     "bytes match: the document Telegram stored is identical to the sealed file"
                         .into()
