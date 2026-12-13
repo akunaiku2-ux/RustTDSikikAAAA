@@ -26,10 +26,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.tgcloud.drive.ApiCredentials
-import app.tgcloud.drive.KeystoreKeys
+import app.tgcloud.drive.bridge.KeystoreKeys
 import app.tgcloud.drive.bridge.CoreBridge
 import app.tgcloud.drive.bridge.ffi.LoginStepResult
 import app.tgcloud.drive.bridge.ffi.SessionHandle
+import app.tgcloud.drive.bridge.ffi.SessionKeys
 
 /**
  * Steps of the login flow. Kept as a plain enum so the whole screen is a pure
@@ -229,7 +230,7 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
 }
 
 /** The 32-byte Keystore seal key plus the build's API credentials, or null. */
-private fun credentials(): app.tgcloud.drive.bridge.ffi.SessionKeys? {
+private fun credentials(): SessionKeys? {
     val sealKey = KeystoreKeys.keyOrNull() ?: return null
     return ApiCredentials.sessionKeys(sealKey)
 }
