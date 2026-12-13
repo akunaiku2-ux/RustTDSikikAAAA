@@ -364,11 +364,14 @@ jobs:
           # Gradle env carried anything is the difference between an APK that
           # can sign in and one that refuses, and "did the secret arrive?" must
           # never be a guess. `api_hash` is exactly 32 hex characters.
+          # Written to the job log too, because the run summary is not always
+          # readable through the API and the log file reaches ci-report.md.
           if [ -n "${TG_API_ID:-}" ] && [ -n "${TG_API_HASH:-}" ]; then
-            echo "credentials: api_id set (numeric=$([[ $TG_API_ID =~ ^[0-9]+$ ]] && echo yes || echo NO)), hash length ${#TG_API_HASH} (expected 32)" | tee -a "$GITHUB_STEP_SUMMARY"
+            msg="credentials: api_id set (numeric=$([[ $TG_API_ID =~ ^[0-9]+$ ]] && echo yes || echo NO)), hash length ${#TG_API_HASH} (expected 32)"
           else
-            echo "credentials: MISSING (api_id ${TG_API_ID:+set}${TG_API_ID:-unset}, hash ${TG_API_HASH:+set}${TG_API_HASH:-unset})" | tee -a "$GITHUB_STEP_SUMMARY"
+            msg="credentials: MISSING (api_id ${TG_API_ID:+set}${TG_API_ID:-unset}, hash ${TG_API_HASH:+set}${TG_API_HASH:-unset})"
           fi
+          echo "$msg" | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/credentials.log"
           set +e
           gradle --no-daemon --stacktrace --console=plain \
             :app:assembleDebug :app:lintDebug :app:testDebugUnitTest \
