@@ -502,10 +502,9 @@ impl SessionHandle {
                 &request.sealed_path,
                 request.max_parts.max(64),
             ));
-            let outcome = match outcome {
-                Ok(o) => o,
-                Err(e) => return Ok(RoundTrip::failed(format!("upload failed: {e}"), "", "", 0)),
-            };
+            if let Err(e) = outcome {
+                return Ok(RoundTrip::failed(format!("upload failed: {e}"), "", "", 0));
+            }
             let status = upload::status_of(&manifest);
             let message_id = match manifest.parts.first().and_then(|p| p.message) {
                 Some(id) => id,
