@@ -123,6 +123,22 @@ impl SessionVault {
         self.with_conn(|conn| SessionStore::new(conn)?.delete(&self.account_id))
     }
 
+    /// Move this account's session to its real Telegram id after a sign-in.
+    ///
+    /// The vault's own account id is fixed at construction, so the caller passes
+    /// the id the session was stored under and the id it should have. Returns
+    /// `Ok(None)` when there was no row to move, so "nothing to do" and "moved"
+    /// are distinguishable without an error.
+    pub fn adopt_account_id(
+        &self,
+        from: &str,
+        to: &str,
+        now_ms: u64,
+    ) -> CoreResult<Option<String>> {
+        let moved = self.with_conn(|conn| SessionStore::new(conn)?.rename(from, to, now_ms))?;
+        Ok(moved.then(|| to.to_string()))
+    }
+
     /// Presence/age check without materialising or unsealing the blob.
     pub fn status(&self) -> CoreResult<crate::session_store::SessionLookup> {
         self.with_conn(|conn| SessionStore::new(conn)?.lookup(&self.account_id))

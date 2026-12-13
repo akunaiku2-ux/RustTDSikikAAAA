@@ -153,6 +153,37 @@ impl<'c> SessionStore<'c> {
         Ok(n > 0)
     }
 
+    /// Move a session from one account id to another, keeping its bytes.
+    ///
+    /// Needed because a session is created under a placeholder id: `open_session_at`
+    /// takes the account id from the caller *before* login, when the real Telegram
+    /// id is not known yet. After a successful sign-in the row has to take the real
+    /// id or a second account would collide with the first.
+    ///
+    /// The sealed bytes are untouched: the seal key does not depend on the account
+    /// id (see `SessionKeys::vault`), so this cannot make a session unreadable.
+    ///
+    /// Returns `false` when `from` has no row. `to` must be free, otherwise the
+    /// caller would silently overwrite another account's session.
+    pub fn rename(&self, from: &str, to: &str, now_ms: u64) -> CoreResult<bool> {
+        if from == to {
+            return Ok(self.lookup(from)? != SessionLookup::Missing);
+        }
+        if self.lookup(to)? != SessionLookup::Missing {
+            return Err(CoreError::InvalidArgument(format!(
+                "account id {to:?} already has a session"
+            )));
+        }
+        let n = self
+            .conn
+            .execute(
+                "UPDATE tg_sessions SET account_id = ?2, updated_ms = ?3 WHERE account_id = ?1",
+                params![from, to, clamp_ms(now_ms)],
+            )
+            .map_err(map_err)?;
+        Ok(n > 0)
+    }
+
     /// Account ids that currently have a session, **sorted**.
     ///
     /// Ids only: no sealed bytes, no keys. Needed to clean up after the probe
@@ -296,5 +327,52 @@ mod tests {
         // Deleting what is not there is false, not an error.
         assert!(!store.delete("b-account").unwrap());
         assert_eq!(store.count().unwrap(), 2);
+    }
+
+    #[test]
+    fn rename_moves_the_bytes_and_leaves_nothing_behind() {
+        let conn = store();
+        let store = SessionStore::new(&conn).unwrap();
+        let sealed = SealedSession::new(vec![9, 8, 7, 6]);
+        store.put("local-default", &sealed, 1_000).unwrap();
+
+        assert!(store.rename("local-default", "6137268747", 2_000).unwrap());
+
+        assert_eq!(store.stored_account_ids().unwrap(), vec!["6137268747"]);
+        assert_eq!(store.count().unwrap(), 1, "no duplicate row");
+        assert_eq!(
+            store.get("6137268747").unwrap().as_deref(),
+            Some(&[9u8, 8, 7, 6][..]),
+            "the sealed bytes must be untouched"
+        );
+        assert_eq!(store.get("local-default").unwrap(), None);
+        // The timestamp is refreshed, so "how old is this session" stays true.
+        assert!(matches!(
+            store.lookup("6137268747").unwrap(),
+            SessionLookup::Found { updated_ms: 2_000, .. }
+        ));
+    }
+
+    #[test]
+    fn rename_refuses_to_overwrite_another_account() {
+        let conn = store();
+        let store = SessionStore::new(&conn).unwrap();
+        store.put("local-default", &SealedSession::new(vec![1]), 1_000).unwrap();
+        store.put("6137268747", &SealedSession::new(vec![2]), 1_000).unwrap();
+
+        let err = store.rename("local-default", "6137268747", 2_000);
+        assert!(err.is_err(), "must not silently replace another account");
+        // Both rows are still there, unchanged.
+        assert_eq!(store.count().unwrap(), 2);
+        assert_eq!(store.get("6137268747").unwrap(), Some(vec![2u8]));
+        assert_eq!(store.get("local-default").unwrap(), Some(vec![1u8]));
+    }
+
+    #[test]
+    fn rename_of_a_missing_row_is_false_not_an_error() {
+        let conn = store();
+        let store = SessionStore::new(&conn).unwrap();
+        assert!(!store.rename("nobody", "6137268747", 1_000).unwrap());
+        assert_eq!(store.count().unwrap(), 0);
     }
 }
