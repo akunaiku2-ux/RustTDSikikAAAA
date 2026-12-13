@@ -142,20 +142,12 @@ jobs:
           mkdir -p "${CI_LOG_DIR}"
           SRC=$(ls -d ~/.cargo/registry/src/*/grammers-client-0.12.0 2>/dev/null | head -1)
           {
-            echo "### grammers 0.12 shapes"
-            echo '```text'
-            echo "== peer/mod.rs =="
-            sed -n '1,120p' "$SRC/src/peer/mod.rs" 2>/dev/null
-            echo "== pub enum Peer =="
-            grep -rn "pub enum Peer" -A 25 "$SRC/src/peer/" 2>/dev/null | head -60
-            echo "== Dialog methods =="
-            grep -rn "impl Dialog" -A 60 "$SRC/src/peer/" 2>/dev/null | grep -E "pub fn |-> " | head -40
-            echo "== Chat enum variants (tl) =="
-            GEN=$(ls -d ~/../runner/work/*/*/core/target/debug/build/grammers-tl-types-*/out 2>/dev/null | head -1)
-            grep -n "pub enum Chat" -A 40 "$GEN/generated_enums.rs" 2>/dev/null | head -50
-            echo "== messages.GetDialogs fields =="
-            grep -n "pub struct GetDialogs" -A 20 "$GEN/generated_functions.rs" 2>/dev/null | head -26
-            echo '```'
+            echo "== Dialog: public API =="
+            grep -nE "pub fn |pub struct Dialog|peer|chat|title" "$SRC/src/peer/dialog.rs" 2>/dev/null | head -40
+            echo "== Channel: public API =="
+            grep -nE "pub fn |pub struct Channel|access_hash|title" "$SRC/src/peer/channel.rs" 2>/dev/null | head -40
+            echo "== Group: raw access =="
+            grep -nE "pub fn |access_hash" "$SRC/src/peer/group.rs" 2>/dev/null | head -20
           } | tee -a "$GITHUB_STEP_SUMMARY" "${CI_LOG_DIR}/grammers-shapes.log"
 
       - name: cargo clippy
