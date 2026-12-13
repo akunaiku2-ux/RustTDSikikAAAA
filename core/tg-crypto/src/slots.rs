@@ -102,7 +102,7 @@ pub fn wrap_content_key(content_key: &Key32, material: &KeyMaterial) -> CoreResu
     let mut salt = [0u8; SLOT_SALT_LEN];
     let mut nonce_bytes = [0u8; 12];
     {
-        use rand::RngCore;
+        use rand::{Rng, RngCore};
         rand::rng().fill_bytes(&mut salt);
         rand::rng().fill_bytes(&mut nonce_bytes);
     }
@@ -163,7 +163,7 @@ fn wrap_with_params(
     let mut salt = [0u8; SLOT_SALT_LEN];
     let mut nonce_bytes = [0u8; 12];
     {
-        use rand::RngCore;
+        use rand::{Rng, RngCore};
         rand::rng().fill_bytes(&mut salt);
         rand::rng().fill_bytes(&mut nonce_bytes);
     }

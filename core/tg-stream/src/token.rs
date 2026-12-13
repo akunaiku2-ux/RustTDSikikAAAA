@@ -15,7 +15,7 @@
 //!   process is a token an attacker can read out of a backup.
 
 use base64::Engine;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 
 /// Number of random bytes in a token (43 base64url characters after encoding).
 pub const TOKEN_BYTES: usize = 32;

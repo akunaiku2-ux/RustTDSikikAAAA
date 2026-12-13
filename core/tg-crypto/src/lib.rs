@@ -104,7 +104,7 @@ impl Key32 {
     }
 
     pub fn generate() -> Self {
-        use rand::RngCore;
+        use rand::{Rng, RngCore};
         let mut bytes = [0u8; 32];
         rand::rng().fill_bytes(&mut bytes);
         Self(bytes)

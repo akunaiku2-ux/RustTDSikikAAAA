@@ -62,7 +62,7 @@ pub fn seal(request: SealRequest<'_>) -> CoreResult<SealedObject> {
 
     let mut prefix = [0u8; crate::NONCE_PREFIX_LEN];
     {
-        use rand::RngCore;
+        use rand::{Rng, RngCore};
         rand::rng().fill_bytes(&mut prefix);
     }
 
