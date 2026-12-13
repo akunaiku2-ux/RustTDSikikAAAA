@@ -2322,6 +2322,7 @@ dependencies = [
  "tg-store",
  "tg-stream",
  "tg-telegram",
+ "tg-transfer",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
