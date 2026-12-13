@@ -284,9 +284,15 @@ object CoreBridge {
             val stored = runCatching {
                 app.tgcloud.drive.bridge.ffi.`storedAccountIds`(path)
             }.getOrNull().orEmpty()
-            val candidates = stored.filter { it != accountKey }
-            if (candidates.size == 1 && accountKey !in stored) {
-                accountKey = candidates.single()
+            // The decision itself is a pure function (SessionChoice) so the
+            // dangerous cases are unit-tested rather than hoped for.
+            when (val choice = SessionChoice.decide(stored, accountKey)) {
+                is SessionChoice.Fresh -> Unit
+                is SessionChoice.Open -> accountKey = choice.accountId
+                is SessionChoice.Refuse -> {
+                    recordFailure("ensureSession", IllegalStateException(choice.reason))
+                    return@withContext null
+                }
             }
             val handle = app.tgcloud.drive.bridge.ffi.`openSessionAt`(path, keys, accountKey)
             loginSession = handle
