@@ -5,7 +5,11 @@ plugins {
 
 android {
     namespace = "app.tgcloud.drive"
-    compileSdk = 37
+    // 37.2, not 37: the Compose 1.14 alphas that main's dependency bump pulled in
+    // declare `minCompileSdk 37.2`, and a plain 37 fails `checkDebugAarMetadata`
+    // with eight "requires ... compile against version 37.2 or later" errors
+    // (run 49116645817). A minor SDK revision is a real value here, not a typo.
+    compileSdk = 37.2
 
     defaultConfig {
         applicationId = "app.tgcloud.drive"

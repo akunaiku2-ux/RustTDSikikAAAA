@@ -4,7 +4,9 @@ plugins {
 
 android {
     namespace = "app.tgcloud.drive.bridge"
-    compileSdk = 37
+    // Must match :app — the AAR metadata check applies to every module that
+    // consumes the Compose alphas.
+    compileSdk = 37.2
 
     defaultConfig {
         minSdk = 26
