@@ -37,7 +37,7 @@ sha2 = "0.11"
 base64 = "0.23"
 rand = "0.10"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
 hkdf = "0.12"
 hmac = "0.13"
