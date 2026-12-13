@@ -109,9 +109,11 @@ pub fn wrap_content_key(content_key: &Key32, material: &KeyMaterial) -> CoreResu
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("aes key length".into()))?;
     let aad = slot_aad(kind);
+    let nonce = aes_gcm::Nonce::try_from(&nonce_bytes[..])
+        .map_err(|_| CoreError::InvalidArgument("aes-gcm nonce length".into()))?;
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &nonce,
             Payload {
                 msg: content_key.as_bytes(),
                 aad: &aad,
@@ -168,9 +170,11 @@ fn wrap_with_params(
     let kek = crate::kdf::derive_content_key(pass, &salt, m_cost_kib, t_cost, p_cost)?;
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("aes key length".into()))?;
+    let nonce = aes_gcm::Nonce::try_from(&nonce_bytes[..])
+        .map_err(|_| CoreError::InvalidArgument("aes-gcm nonce length".into()))?;
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &nonce,
             Payload {
                 msg: content_key.as_bytes(),
                 aad: &slot_aad(SlotKind::Passphrase),
@@ -246,9 +250,11 @@ pub fn unwrap_content_key(slot: &WrappedSlot, material: &KeyMaterial) -> CoreRes
 
     let cipher = Aes256Gcm::new_from_slice(kek.as_bytes())
         .map_err(|_| CoreError::InvalidArgument("aes key length".into()))?;
+    let nonce = aes_gcm::Nonce::try_from(nonce_bytes)
+        .map_err(|_| CoreError::InvalidArgument("aes-gcm nonce length".into()))?;
     let plaintext = cipher
         .decrypt(
-            Nonce::from_slice(nonce_bytes),
+            &nonce,
             Payload {
                 msg: sealed,
                 aad: &slot_aad(kind),
