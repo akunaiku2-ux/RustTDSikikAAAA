@@ -47,7 +47,12 @@ getrandom = "0.4"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
-hkdf = "0.12"
+# hkdf 0.12 is built on `digest` 0.10, so it needs a `sha2` that speaks
+# `digest` 0.10. main bumped sha2 to 0.11 (upstream PR #2) without bumping hkdf,
+# so HKDF never compiled there: "the trait bound sha2::Sha256: OutputSizeUser is
+# not satisfied" (run 49114563087). Rather than pin the project to an older sha2,
+# take the hkdf line that matches 0.11.
+hkdf = "0.13"
 hmac = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
