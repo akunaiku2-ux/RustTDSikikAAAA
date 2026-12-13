@@ -1078,7 +1078,10 @@ mod tests {
         };
         let placeholder = keys.vault(&db, "local-default").unwrap();
         placeholder
-            .store(&tg_telegram::SessionSnapshot::from_default_session_data(), 1_000)
+            .store(
+                &tg_telegram::SessionSnapshot::from_default_session_data(),
+                1_000,
+            )
             .unwrap();
 
         // Steal the sealed bytes into another account's row, exactly what a
@@ -1092,11 +1095,7 @@ mod tests {
             let conn = open_store(&db).unwrap();
             let store = tg_telegram::SessionStore::new(&conn).unwrap();
             store
-                .put(
-                    "6137268747",
-                    &tg_telegram::SealedSession::new(bytes),
-                    1_000,
-                )
+                .put("6137268747", &tg_telegram::SealedSession::new(bytes), 1_000)
                 .unwrap();
         }
 
