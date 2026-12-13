@@ -214,6 +214,16 @@ object CoreBridge {
         private set
 
     /**
+     * The credentials + seal key the open session was created with.
+     *
+     * Kept only in memory, never written anywhere: `adoptAccountId` needs them to
+     * re-seal the session under the real account id, because the seal binds the
+     * account id as AAD and the old frame cannot simply be moved.
+     */
+    @Volatile
+    private var pendingKeys: SessionKeys? = null
+
+    /**
      * Open the long-lived Telegram session, restoring the sealed session when
      * one exists. Runs on [Dispatchers.IO] because the Rust side is
      * synchronous by design (see `core/tg-ffi/src/session.rs`).
@@ -266,8 +276,21 @@ object CoreBridge {
             // `open_session_at` returns the account id when the sealed row
             // already belongs to an account; `accountKey` is the fallback for a
             // first, never-signed-in install.
+            // After `adoptAccountId` the row lives under the real Telegram id, so
+            // the placeholder id no longer points at it. Adopt it back at launch:
+            // exactly one stored id that is not the placeholder means "this is
+            // this app's session". Two or more ids means a real choice the UI
+            // must present, so nothing is guessed.
+            val stored = runCatching {
+                app.tgcloud.drive.bridge.ffi.`storedAccountIds`(path)
+            }.getOrNull().orEmpty()
+            val candidates = stored.filter { it != accountKey }
+            if (candidates.size == 1 && accountKey !in stored) {
+                accountKey = candidates.single()
+            }
             val handle = app.tgcloud.drive.bridge.ffi.`openSessionAt`(path, keys, accountKey)
             loginSession = handle
+            pendingKeys = keys
             handle
         } catch (t: Throwable) {
             recordFailure("ensureSession", t)
@@ -323,6 +346,35 @@ object CoreBridge {
         } catch (t: Throwable) {
             recordFailure("isAuthorized", t)
             false
+        }
+    }
+
+    /**
+     * Give the just-signed-in session its real Telegram account id.
+     *
+     * Before this, the row is stored under [accountKey] (`local-default`) because
+     * the Telegram id is not known until sign-in completes. Left alone, the row
+     * is both mislabelled in the UI and a collision risk for a second account.
+     *
+     * The core re-seals the live snapshot under the real id (the seal binds the
+     * account id as AAD, so the bytes cannot simply be moved) and then drops the
+     * placeholder. Returns the id now stored, or null when it could not be done —
+     * the login itself already succeeded, so a failure here must not look like a
+     * failed sign-in.
+     */
+    suspend fun adoptAccountId(realId: String): String? = withContext(Dispatchers.IO) {
+        val handle = loginSession ?: return@withContext null
+        val path = databasePath ?: return@withContext null
+        val keys = pendingKeys ?: return@withContext null
+        if (realId.isBlank() || realId == accountKey) return@withContext null
+        try {
+            val adopted = handle.adoptAccountId(path, keys, accountKey, realId)
+            // From now on, launches must open the row under the real id.
+            accountKey = adopted
+            adopted
+        } catch (t: Throwable) {
+            recordFailure("adoptAccountId", t)
+            null
         }
     }
 

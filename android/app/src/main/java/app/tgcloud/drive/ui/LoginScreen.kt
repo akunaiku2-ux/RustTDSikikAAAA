@@ -163,14 +163,22 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
                     isError = true,
                 )
             when (result.step) {
-                "done" -> busy.copy(
-                    code = check.normalized,
-                    busy = false,
-                    accountId = result.accountId,
-                    message = "Signed in." +
-                        (result.accountId?.let { " Account $it." } ?: ""),
-                    isError = false,
-                )
+                "done" -> {
+                    // The row is stored under a placeholder id until now; give it
+                    // the real one so the UI and any second account are correct.
+                    val adopted = result.accountId?.let { CoreBridge.adoptAccountId(it) }
+                    busy.copy(
+                        code = check.normalized,
+                        busy = false,
+                        accountId = result.accountId,
+                        message = "Signed in." +
+                            (result.accountId?.let { " Account $it." } ?: "") +
+                            (if (adopted == null) {
+                                " The session is stored under a temporary id."
+                            } else ""),
+                        isError = false,
+                    )
+                }
                 "password_required" -> busy.copy(
                     step = LoginStep.Password,
                     code = check.normalized,
@@ -203,14 +211,20 @@ suspend fun advanceLogin(state: LoginUi): LoginUi {
                     isError = true,
                 )
             when (result.step) {
-                "done" -> busy.copy(
-                    password = "", // never keep it in UI state after a success
-                    busy = false,
-                    accountId = result.accountId,
-                    message = "Signed in." +
-                        (result.accountId?.let { " Account $it." } ?: ""),
-                    isError = false,
-                )
+                "done" -> {
+                    val adopted = result.accountId?.let { CoreBridge.adoptAccountId(it) }
+                    busy.copy(
+                        password = "", // never keep it in UI state after a success
+                        busy = false,
+                        accountId = result.accountId,
+                        message = "Signed in." +
+                            (result.accountId?.let { " Account $it." } ?: "") +
+                            (if (adopted == null) {
+                                " The session is stored under a temporary id."
+                            } else ""),
+                        isError = false,
+                    )
+                }
                 "password_required" -> busy.copy(
                     password = "",
                     busy = false,
