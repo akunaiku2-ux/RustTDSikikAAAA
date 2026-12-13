@@ -508,6 +508,14 @@ jobs:
           BT=$(ls "${ANDROID_HOME}/build-tools" | sort -V | tail -1)
           "${ANDROID_HOME}/build-tools/${BT}/zipalign" -c -P 16 -v 4 "$apk"
           "${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --verbose "$apk"
+          # The signing certificate decides whether a new build can be *installed
+          # over* the previous one or has to be uninstalled first. The debug
+          # keystore is created per runner, so this fingerprint is the evidence:
+          # if it changes between runs, "just install the new APK" is wrong advice.
+          fp=$("${ANDROID_HOME}/build-tools/${BT}/apksigner" verify --print-certs "$apk" \
+               | grep -i 'SHA-256' | head -1)
+          echo "signing cert: ${fp}"
+          echo "| Signing cert | ${fp#*digest: } |" >> /tmp/apk_table.md
           budget=$((40 * 1024 * 1024))
           if [ "$size" -gt "$budget" ]; then echo "::error::APK exceeds budget"; exit 1; fi
           {
@@ -518,6 +526,7 @@ jobs:
             echo "| zipalign -P 16 | pass |"
             echo "| apksigner verify | pass |"
             echo "| Size | ${size} bytes (budget ${budget}) |"
+            [ -f /tmp/apk_table.md ] && cat /tmp/apk_table.md
             echo "| Native libs | libtg_ffi.so + libjnidispatch.so present |"
           } >> "$GITHUB_STEP_SUMMARY"
 
