@@ -433,7 +433,11 @@ pub fn open_name(header: &ObjectHeader, material: &KeyMaterial) -> CoreResult<St
     }
 }
 
-fn validate_chunk_size(chunk_size: u32) -> CoreResult<()> {
+/// Reject a chunk size the container cannot represent.
+///
+/// Public because the streaming sealer in [`crate::seal_file`] validates the same
+/// value and must not have its own copy that can drift.
+pub fn validate_chunk_size(chunk_size: u32) -> CoreResult<()> {
     if !(crate::MIN_CHUNK_SIZE..=crate::MAX_CHUNK_SIZE).contains(&chunk_size) {
         return Err(CoreError::InvalidArgument(format!(
             "chunk_size {chunk_size} outside {}..={}",

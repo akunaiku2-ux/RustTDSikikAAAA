@@ -51,6 +51,7 @@ pub mod decrypt_file;
 pub mod kdf;
 pub mod object;
 pub mod recovery;
+pub mod seal_file;
 pub mod seek;
 pub mod slots;
 
