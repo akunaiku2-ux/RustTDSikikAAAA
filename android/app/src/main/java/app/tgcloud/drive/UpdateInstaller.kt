@@ -171,6 +171,55 @@ object UpdateInstaller {
     }
 
     /**
+     * Run ids from the "list runs" response.
+     *
+     * Read from each run's own `url`, because the JSON also carries `workflow_id`,
+     * `check_suite_id` and the repository's `id` — all numbers, all different, and
+     * an `"id"` pattern takes every one of them. Each such id makes the next
+     * request 404, so the updater reports "download failed" on a phone where
+     * nothing is wrong except this line.
+     *
+     * Pure, so the shape is a unit test against a real fixture rather than a hope.
+     */
+    fun runIdsFromListing(listing: String): List<Long> =
+        Regex(
+            "\"url\"\\s*:\\s*\"https://api\\.github\\.com/repos/[^\"]*/actions/runs/(\\d+)\""
+        ).findAll(listing)
+            .mapNotNull { it.groupValues.getOrNull(1)?.toLongOrNull() }
+            .distinct()
+            .toList()
+
+    /** Why an artifact cannot be used. */
+    sealed interface ArtifactVerdict {
+        data class Usable(val id: Long) : ArtifactVerdict
+        data class Unusable(val reason: String) : ArtifactVerdict
+    }
+
+    /**
+     * The `[ARTIFACT]` entry in an "list artifacts" response.
+     *
+     * The first artifact in the list is `logs-rust-check`; a run publishes seven.
+     * Taking the first one downloads a zip of CI logs and then reports "the
+     * download is not an APK", which points at the APK when the fault is here.
+     */
+    fun artifactFromListing(listing: String, artifact: String = ARTIFACT): ArtifactVerdict {
+        val at = listing.indexOf("\"$artifact\"")
+        if (at < 0) return ArtifactVerdict.Unusable("no $artifact artifact")
+        val window = listing.substring(
+            maxOf(0, listing.lastIndexOf("{", at)),
+            listing.indexOf("}", at).takeIf { it > 0 } ?: listing.length,
+        )
+        // An expired artifact is still listed and still answers 410 on download.
+        if (Regex("\"expired\"\\s*:\\s*true").containsMatchIn(window)) {
+            return ArtifactVerdict.Unusable("its $artifact has expired")
+        }
+        val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(window)
+            ?.groupValues?.get(1)?.toLongOrNull()
+            ?: return ArtifactVerdict.Unusable("the $artifact entry has no id")
+        return ArtifactVerdict.Usable(id)
+    }
+
+    /**
      * What the system actually said about a finished install session.
      *
      * Android reports the outcome to the `PendingIntent` the session was committed
@@ -224,11 +273,7 @@ object UpdateInstaller {
                 "?branch=$BRANCH&status=success&per_page=10",
             token,
         )
-        val runIds = Regex("\"id\"\\s*:\\s*(\\d+)").findAll(listing)
-            .mapNotNull { it.groupValues.getOrNull(1)?.toLongOrNull() }
-            .distinct()
-            .take(10)
-            .toList()
+        val runIds = runIdsFromListing(listing).take(10)
         if (runIds.isEmpty()) error("no successful build on ${BRANCH}")
         var lastReason = "no APK attached to the last ${runIds.size} build(s)"
         for (runId in runIds) {
@@ -241,14 +286,33 @@ object UpdateInstaller {
         error(lastReason)
     }
 
+    /**
+     * The download URL of [ARTIFACT] in [runId], or a descriptive error.
+     *
+     * Two things this must not do, both of which it used to:
+     *
+     * - **Take the first artifact in the list.** A run publishes seven (logs of
+     *   every job, gradle reports, the APK). The first is `logs-rust-check`, so the
+     *   "update" downloaded a zip of CI logs — and because the installer only reads
+     *   the package name, the failure surfaced as "the download is not an APK" with
+     *   no hint that the wrong artifact had been chosen.
+     * - **Ignore `expired`.** An expired artifact still appears in the listing and
+     *   still answers 410 when downloaded. Checking it here turns that into "this
+     *   build's APK has expired, trying the previous one".
+     *
+     * Parsed without a JSON library, so the shape is checked rather than assumed:
+     * an artifact is matched by its `name` and its id is read from the same object.
+     */
     private fun artifactUrl(runId: Long, token: String): String {
         val listing = getText(
             "https://api.github.com/repos/$OWNER/$REPO/actions/runs/$runId/artifacts",
             token,
         )
-        val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(listing)?.groupValues?.get(1)
-            ?: error("the newest run has no artifact")
-        return "https://api.github.com/repos/$OWNER/$REPO/actions/artifacts/$id/zip"
+        return when (val v = artifactFromListing(listing)) {
+            is ArtifactVerdict.Unusable -> error("run $runId: ${v.reason}")
+            is ArtifactVerdict.Usable ->
+                "https://api.github.com/repos/$OWNER/$REPO/actions/artifacts/${v.id}/zip"
+        }
     }
 
     private fun getText(url: String, token: String): String {
