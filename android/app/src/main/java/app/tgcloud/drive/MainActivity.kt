@@ -480,10 +480,27 @@ fun HomeScreen(
             scope.launch {
                 val report = guardedStep("uploadChosenFile") {
                     val context = activity.applicationContext
+                    // Size first, bytes second. Reading a 300 MB file into a
+                    // ByteArray to discover it is too large kills the process before
+                    // any sentence can be shown; the question is cheap to answer from
+                    // the provider's metadata.
+                    val declared = withContext(Dispatchers.IO) { querySizeBytes(context, uri) }
+                    if (declared != null && !FileSizeLimit.accepts(declared)) {
+                        return@guardedStep if (declared == 0L) {
+                            "The chosen file is empty."
+                        } else {
+                            FileSizeLimit.refusal(declared)
+                        }
+                    }
                     val bytes = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     } ?: return@guardedStep "Could not read the chosen file."
                     if (bytes.isEmpty()) return@guardedStep "The chosen file is empty."
+                    // A provider that reports no size gets checked after the read
+                    // rather than skipped: the limit still applies.
+                    if (!FileSizeLimit.accepts(bytes.size.toLong())) {
+                        return@guardedStep FileSizeLimit.refusal(bytes.size.toLong())
+                    }
                     val display = withContext(Dispatchers.IO) {
                         queryDisplayName(context, uri) ?: "picked-${bytes.size}.bin"
                     }
@@ -1063,6 +1080,21 @@ internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
  * name is the real name, and the fallback keeps the extension so a later download
  * still opens in the right app.
  */
+/**
+ * The size a picked document claims, or null when the provider does not say.
+ *
+ * `OpenableColumns.SIZE` is advisory — a provider may report 0 or nothing — so a null
+ * here means "unknown", never "small". The caller checks again after reading.
+ */
+internal fun querySizeBytes(context: android.content.Context, uri: android.net.Uri): Long? =
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+            if (index < 0 || cursor.isNull(index)) null else cursor.getLong(index)
+        }
+    }.getOrNull()
+
 internal fun queryDisplayName(context: android.content.Context, uri: android.net.Uri): String? =
     runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
