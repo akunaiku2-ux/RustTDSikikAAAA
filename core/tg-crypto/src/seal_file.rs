@@ -270,10 +270,11 @@ mod tests {
         let out = dir.join("output.tgce");
         // 3.5 chunks: the last record is partial, which is the boundary most likely to
         // be wrong in a loop that reads by chunk.
-        let chunk = 4096u32;
+        let chunk = 65_536u32;
         let plain: Vec<u8> = (0..(chunk as usize * 3 + 1000))
             .map(|i| (i % 251) as u8)
             .collect();
+        assert!(plain.len() > chunk as usize * 3, "three full records and a tail");
         std::fs::write(&src, &plain).unwrap();
 
         let (size, plan) =
@@ -304,13 +305,20 @@ mod tests {
         let dir = temp("range");
         let src = dir.join("input.bin");
         let out = dir.join("output.tgce");
-        let chunk = 1024u32;
-        let plain: Vec<u8> = (0..10_000).map(|i| ((i * 7) % 256) as u8).collect();
+        let chunk = 65_536u32;
+        let plain: Vec<u8> = (0..(chunk as usize * 2 + 1234))
+            .map(|i| ((i * 7) % 256) as u8)
+            .collect();
         std::fs::write(&src, &plain).unwrap();
         seal_file(&src, &out, "r.bin", None, Some(chunk), &material()).expect("seal");
 
         let blob = std::fs::read(&out).unwrap();
-        for (offset, len) in [(0u64, 10u64), (1023, 4), (5000, 2048), (9999, 1)] {
+        // Chunk boundaries and record interiors, derived from the chunk size rather
+        // than typed: the first version hard-coded offsets for a 1 KiB chunk, which
+        // the container rejects outright.
+        let c = chunk as u64;
+        let end = plain.len() as u64;
+        for (offset, len) in [(0u64, 10u64), (c - 1, 4), (c + 500, 2048), (end - 1, 1)] {
             let read = open_range(&blob, &material()[0], offset, len).expect("range");
             assert_eq!(
                 read.plaintext,
@@ -328,13 +336,13 @@ mod tests {
         let dir = temp("shrunk");
         let src = dir.join("input.bin");
         let out = dir.join("output.tgce");
-        std::fs::write(&src, vec![3u8; 5000]).unwrap();
+        std::fs::write(&src, vec![3u8; 200_000]).unwrap();
         let (size, digest) = hash_file(&src).unwrap();
-        assert_eq!(size, 5000);
+        assert_eq!(size, 200_000);
 
-        let plan = plan_file_seal("s.bin", None, Some(1024), size, &digest, &material()).unwrap();
+        let plan = plan_file_seal("s.bin", None, Some(65_536), size, &digest, &material()).unwrap();
         // Shrink after the header was planned: the race the check exists for.
-        std::fs::write(&src, vec![3u8; 4000]).unwrap();
+        std::fs::write(&src, vec![3u8; 150_000]).unwrap();
 
         assert!(
             seal_file_with_plan(&src, &out, &plan).is_err(),
