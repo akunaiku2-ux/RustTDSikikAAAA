@@ -766,6 +766,80 @@ impl SessionHandle {
         })
     }
 
+    /// Remove every uploaded part of a file from its channel.
+    ///
+    /// Ordered so a failure leaves the *library* intact rather than the parts
+    /// orphaned. The caller is expected to delete the local record first and only
+    /// then call this; if the delete fails, the record is gone but the parts remain,
+    /// which is recoverable by messaging the channel. The reverse order — delete the
+    /// parts, then fail to update the library — leaves a row pointing at nothing,
+    /// which is not recoverable from inside the app.
+    ///
+    /// So this function's job is narrow: tell the truth about how many were removed.
+    pub fn delete_parts(&self, request: DeleteRequest) -> Result<DeleteOutcome, BridgeError> {
+        self.with_live(|live| {
+            let manifest = upload::manifest_from_json(&request.manifest_json)?;
+            let mut ids: Vec<tg_core_types::MessageId> = Vec::new();
+            let mut part_of: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
+            for part in &manifest.parts {
+                if let Some(message) = part.message {
+                    ids.push(tg_core_types::MessageId(message));
+                    part_of.insert(message, part.index);
+                }
+            }
+            if ids.is_empty() {
+                return Ok(DeleteOutcome {
+                    ok: true,
+                    requested: 0,
+                    deleted: 0,
+                    failed_parts: Vec::new(),
+                    detail: "nothing was ever uploaded, so nothing was deleted".to_string(),
+                });
+            }
+            let requested = ids.len() as u32;
+
+            let client = GrammersClient::from_client(
+                live.login.client().clone(),
+                tg_telegram::PostTarget {
+                    channel_id: request.target.channel_id,
+                    access_hash: request.target.access_hash,
+                },
+            );
+            match live.runtime.block_on(client.delete_messages_async(&ids)) {
+                Ok(deleted) => {
+                    let deleted = deleted as u32;
+                    let ok = deleted == requested;
+                    Ok(DeleteOutcome {
+                        ok,
+                        requested,
+                        deleted,
+                        failed_parts: if ok {
+                            Vec::new()
+                        } else {
+                            // Telegram does not say which ids it skipped, so the
+                            // honest answer is "this many, and we cannot name them".
+                            ids.iter().map(|m| part_of[m]).collect()
+                        },
+                        detail: if ok {
+                            format!("{deleted} part(s) deleted from the channel")
+                        } else {
+                            format!(
+                                "Telegram deleted {deleted} of {requested} part(s); the rest are still in the channel"
+                            )
+                        },
+                    })
+                }
+                Err(e) => Ok(DeleteOutcome {
+                    ok: false,
+                    requested,
+                    deleted: 0,
+                    failed_parts: ids.iter().map(|m| part_of[m]).collect(),
+                    detail: format!("the delete was refused: {}", e.message),
+                }),
+            }
+        })
+    }
+
     /// Channels this account can post to, for the upload target picker.
     ///
     /// A `PostTarget` needs `(channel_id, access_hash)`; neither can be invented,
@@ -837,6 +911,44 @@ impl SessionHandle {
         // digest match is the real evidence; this call only formats it.
         let restored = upload::manifest_from_json(&request.manifest_json)?;
         Ok(upload::manifest_json(&restored)?)
+    }
+}
+
+/// What to delete, and what must survive the deletion.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeleteRequest {
+    /// The manifest whose parts should be removed from Telegram.
+    pub manifest_json: String,
+    pub target: UploadTarget,
+}
+
+/// What a deletion actually did.
+///
+/// Every field is a count, because "deleted" is the kind of word that hides a half
+/// success: Telegram caps `delete_messages` at 100 ids per call, so a 250-part file
+/// is three calls and any one of them can be refused.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeleteOutcome {
+    /// True only when every message with an id is known to be gone.
+    pub ok: bool,
+    /// Ids the manifest held (parts never uploaded are not counted).
+    pub requested: u32,
+    /// Ids Telegram confirmed deleted.
+    pub deleted: u32,
+    /// Ids Telegram refused, as part indices rather than message numbers.
+    pub failed_parts: Vec<u32>,
+    pub detail: String,
+}
+
+impl DeleteOutcome {
+    fn refused(detail: &str) -> Self {
+        Self {
+            ok: false,
+            requested: 0,
+            deleted: 0,
+            failed_parts: Vec::new(),
+            detail: detail.to_string(),
+        }
     }
 }
 

@@ -186,6 +186,10 @@ fun HomeScreen(
         // Bumped after an upload finishes so the list is re-read from disk; the
         // library is the source of truth, not this composable's memory of it.
         var libraryVersion by remember { mutableStateOf(0) }
+        // Name of the file whose delete button has been pressed once. Deleting the
+        // parts of an encrypted file cannot be undone — this device holds the only
+        // key — so the second press is the confirmation, not a dialog to dismiss.
+        var armedDelete by remember { mutableStateOf<String?>(null) }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -553,6 +557,39 @@ fun HomeScreen(
                     Text(
                         if (fileBusy) "Working…"
                         else "Download ${file.name} and check the bytes"
+                    )
+                }
+                // Two taps, and the first one says what the second will do. A
+                // dialog would be the usual choice; a button that changes its own
+                // label cannot be dismissed by accident and needs no extra state
+                // to lose across a recomposition.
+                val armed = armedDelete == file.name
+                Button(
+                    enabled = !fileBusy,
+                    onClick = {
+                        if (!armed) {
+                            armedDelete = file.name
+                        } else {
+                            armedDelete = null
+                            fileBusy = true
+                            fileLines = listOf("Deleting ${file.name}…")
+                            scope.launch {
+                                val result = DeleteFlow.run(
+                                    context = activity.applicationContext,
+                                    file = file,
+                                    onProgress = { line -> fileLines = listOf(line) },
+                                )
+                                fileLines = result.lines()
+                                fileBusy = false
+                                libraryVersion += 1
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (armed) "Tap again to delete ${file.name} — this cannot be undone"
+                        else "Delete ${file.name}"
                     )
                 }
             }
