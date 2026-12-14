@@ -36,8 +36,8 @@ use crate::container::{encrypt_record, header_hash, AadMode};
 use crate::kdf::xor_keystream;
 use crate::slots::WrappedSlot;
 use crate::{
-    base64_encode, CoreError, CoreResult, Key32, NameProtection, ObjectHeader, TAG_LEN,
-    DEFAULT_CHUNK_SIZE, FORMAT_MAGIC, FORMAT_VERSION, NONCE_PREFIX_LEN,
+    base64_encode, CoreError, CoreResult, Key32, NameProtection, ObjectHeader, DEFAULT_CHUNK_SIZE,
+    FORMAT_MAGIC, FORMAT_VERSION, NONCE_PREFIX_LEN, TAG_LEN,
 };
 
 /// How many plaintext bytes are read at a time while hashing.
