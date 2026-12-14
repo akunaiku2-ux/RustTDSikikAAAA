@@ -106,7 +106,7 @@ object FileUploadFlow {
      * future caller that forgot the `withContext`: the public entry point always
      * dispatches.
      */
-    private fun runOnIo(
+    private suspend fun runOnIo(
         context: Context,
         name: String,
         plaintext: ByteArray,
