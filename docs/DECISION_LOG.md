@@ -1940,4 +1940,35 @@ What does not exist is a `seal_file(reader, writer)` that takes the digest as an
 input and never holds the plaintext. That is the change, and it is a change to the
 crypto API rather than to the upload path — which is why it is not in this commit.
 
+
 Until it exists, "up to 64 MB" is a fact and "large files are coming" is not a plan.
+
+### D-060 resolved: the streaming seal exists, and the limit is gone
+
+**Date:** 2026-12-14 · **Evidence:** runs `49224684246`, `49225564587`, `49226947723`
+
+The API described above was built exactly as described, and it turned out to be two
+pieces rather than one:
+
+- `tg_crypto::seal_file` (`core/tg-crypto/src/seal_file.rs`) — two passes, writes to
+  `<out>.part` and renames, refuses a source that shrank between passes, and removes
+  the partial file on error. Range reads of the result were checked against the
+  plaintext at offsets derived from the chunk size.
+- `encrypt_file_streaming` (`core/tg-ffi/src/encryption.rs`) — the same thing over
+  the bridge, taking paths instead of a `Vec<u8>`, returning facts read back from the
+  file it wrote rather than facts it intended to write.
+
+The Kotlin side then needed one thing the plan did not mention: **the input has to be
+a path.** The sealer reads its input twice, and a content URI stream can be read once,
+in order. So `SealedSource` copies the picked document into the app cache first, seals
+by path, and deletes the plaintext copy in a `finally` — on success and on failure.
+
+**The limit.** Files whose provider reports a size no longer consult `FileSizeLimit` at
+all: they are copied and sealed one chunk at a time, so the heap never holds the file.
+The 64 MiB ceiling survives only for the fallback — a provider that reports no size
+leaves no choice but to read the stream — and its message now says so instead of
+claiming large files are impossible.
+
+**Not resolved by this:** nothing here has run on a phone, and the largest upload
+proven on hardware is still 205,458 B. The code that makes a 1 GB file possible
+compiles and its pieces are tested; the claim stops there.

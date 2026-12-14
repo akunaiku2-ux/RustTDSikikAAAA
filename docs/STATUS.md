@@ -49,7 +49,7 @@ targetSdk 37.
 | A second Telegram account. | Only the account id of one login has ever been adopted. |
 | Argon2id KAT. | The passphrase path has no known-answer test. |
 | `get_messages_by_id` live. | Fetches go through the posted-document path today. |
-| Files over **64 MiB**. | The seal is in-memory, so the peak is ~2× the file size and the app refuses above 64 MiB with a sentence saying so (D-060). Removing it needs a two-pass `seal_file(reader, writer)` — the header carries the plaintext digest, so one forward pass is not possible. Until that exists, the refusal is the honest behaviour, not a bug. |
+| **Large files on a phone.** | The `seal_file` two-pass sealer and `encrypt_file_streaming` exist, `SealedSource` copies a picked document to the cache and seals it chunk by chunk, and the UI routes anything with a declared size through that path (run `49226947723`). No size cap applies to those files any more. **What is not proven: all of it on hardware.** The largest upload ever verified on the phone is 205,458 B. The 64 MiB in-memory fallback still applies to a provider that reports no size, and says so. |
 
 ---
 
