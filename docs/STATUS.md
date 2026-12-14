@@ -34,6 +34,8 @@ targetSdk 37.
 | Download a stored file back and unseal it | `FileUploadFlow.download` |
 | Delete: record first, messages second, honest counts | `delete_parts`, R15 |
 | Rename without re-uploading | `RenameRuleTest` |
+| Refuse an oversized file before allocating | `FileSizeLimitTest` |
+| Resume without re-hashing the whole file | `source_shape_still_matches` test |
 | Per-file channel target (`access_hash` stored) | `FileTargetTest` |
 | Install a new build from inside the app | `UpdateInstaller`, `UpdateVerdictTest` |
 
@@ -47,7 +49,7 @@ targetSdk 37.
 | A second Telegram account. | Only the account id of one login has ever been adopted. |
 | Argon2id KAT. | The passphrase path has no known-answer test. |
 | `get_messages_by_id` live. | Fetches go through the posted-document path today. |
-| Large files. | 25 MB is the largest verified upload. At 512 KiB per part and 4 parts per batch, a 1 GB file is **1,908 parts across 477 bridge calls** — each one a network round trip. The batch size is a safety choice (a kill costs one batch), not a throughput one, and it has never been measured against a large file. |
+| Files over **64 MiB**. | The seal is in-memory, so the peak is ~2× the file size and the app refuses above 64 MiB with a sentence saying so (D-060). Removing it needs a two-pass `seal_file(reader, writer)` — the header carries the plaintext digest, so one forward pass is not possible. Until that exists, the refusal is the honest behaviour, not a bug. |
 
 ---
 

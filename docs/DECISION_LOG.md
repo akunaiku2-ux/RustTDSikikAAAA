@@ -1905,3 +1905,39 @@ switch to B, fetch from A: "file missing", which a user cannot distinguish from 
 loss. Rows now carry the whole target, and a test pins that the same channel under
 two logins is two different targets — Telegram reissues the hash and the old one
 stops working.
+
+## D-060 — 64 MB per file, and exactly what would remove that limit
+
+**Date:** 2026-12-14 · **Phase:** F10+ · **Evidence:** run `49222358634`
+
+The sealing path is in-memory on both sides of the bridge: Kotlin reads the whole
+file into a `ByteArray`, Rust copies it into a `Vec`, and the AEAD output is a third
+allocation. Peak memory is roughly twice the file size.
+
+Rust already refused anything over 256 MB. **That limit could never fire.** Android's
+per-app heap refuses the `ByteArray` long before a 256 MB copy reaches the bridge, so
+the real behaviour for a large file was an out-of-memory kill — a crash where the user
+expects a message, and one that CI cannot see because CI never uploads from a phone.
+
+**What was done.** The check moved to where it can act: `FileSizeLimit` refuses above
+64 MiB, reading the provider's declared size *before* allocating, and checking the
+actual length afterwards when a provider reports nothing. The refusal names the file's
+size, the limit, and the reason. 64 MiB keeps the peak near 130 MB, which a modest
+phone holds with a session open; it is deliberately below what the hardware can do,
+because the failure mode of a generous number is someone else's crash.
+
+**What would remove it, measured rather than guessed.** The header carries
+`plaintext_size` and `plaintext_sha256`, so the container cannot be written in one
+forward pass: both values must be known before the first record is emitted. A
+streaming seal is therefore **two passes over the file**, not one —
+
+1. hash the plaintext (sequential read, no allocation proportional to size),
+2. emit header, then read→encrypt→write one chunk at a time.
+
+The second pass already exists in spirit: `RecordLayout` and the record loop in
+`seal()` are chunk-independent, and `decrypt_file.rs` reads sealed files range-wise.
+What does not exist is a `seal_file(reader, writer)` that takes the digest as an
+input and never holds the plaintext. That is the change, and it is a change to the
+crypto API rather than to the upload path — which is why it is not in this commit.
+
+Until it exists, "up to 64 MB" is a fact and "large files are coming" is not a plan.
