@@ -25,8 +25,18 @@ android {
         applicationId = "app.tgcloud.drive"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // NOT a constant. An in-place update is refused unless the new APK's
+        // versionCode is *greater* than the installed one, and this value used to
+        // be the literal 1 — so every CI build had build 1, the updater compared
+        // 1 <= 1, and refused every update it ever downloaded. The screen said
+        // "already up to date" forever, which reads as a dead updater rather than
+        // a constant.
+        //
+        // CI passes the run number. A local build falls back to 1, because a
+        // developer's APK only has to install, not to update.
+        versionCode = System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull() ?: 1
+        versionName = System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

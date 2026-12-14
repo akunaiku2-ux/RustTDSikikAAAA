@@ -463,6 +463,12 @@ jobs:
           # "is it set". Empty password: the file's secrecy is the secret.
           CI_KEYSTORE_FILE: ${{ (secrets.CI_KEYSTORE_B64 != '' || hashFiles('ci/signing/ci-agent.p12') != '') && format('{0}/ci-agent.p12', runner.temp) || '' }}
           CI_KEY_ALIAS: agentkey
+          # Monotonic, so an in-place update is possible at all: Android refuses
+          # an APK whose versionCode is not greater than the installed one, and
+          # the updater refuses it explicitly. A constant here means the updater
+          # can never install anything.
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: ${{ github.run_number }}
         run: |
           set -o pipefail
           mkdir -p "${CI_LOG_DIR}"
@@ -651,6 +657,17 @@ jobs:
           # if it changes between runs, "just install the new APK" is wrong advice.
           pkg=$("${ANDROID_HOME}/build-tools/${BT}/aapt2" dump packagename "$apk" | tr -d '\r')
           echo "package: ${pkg}"
+          # The update path depends on this number *rising* every run. Reading it
+          # back from the APK is the only way to know it did: the gradle env could
+          # be right and the artifact still be stale.
+          vcode=$("${ANDROID_HOME}/build-tools/${BT}/aapt2" dump badging "$apk" \
+                  | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          echo "versionCode: ${vcode}"
+          if [ -z "${vcode}" ]; then echo "::error::APK has no versionCode"; exit 1; fi
+          if [ "$vcode" -le 1 ]; then
+            echo "::error::versionCode is ${vcode} — an in-place update would be refused as 'already up to date'"
+            exit 1
+          fi
           # The package must be the debug app, with or without the `.agent`
           # suffix — the suffix is added only on push (so a downloaded debug APK
           # installs beside the release app), while a pull_request build keeps the
@@ -679,10 +696,12 @@ jobs:
             fi
             echo "stable signing key: matches (${actual:0:16}…)"
             echo "| Update installs over previous build | yes (stable key) |" >> /tmp/apk_table.md
+            echo "| versionCode | ${vcode} (rises every run) |" >> /tmp/apk_table.md
           fi
           {
             echo "package: ${pkg}"
             echo "apk bytes: ${size}"
+            echo "versionCode: ${vcode}"
             echo "signing cert: ${fp#*digest: }"
             echo "zipalign -P 16: ok"
             echo "zipalign 16 KB pages: pass"

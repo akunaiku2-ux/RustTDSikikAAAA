@@ -38,6 +38,16 @@ object UpdateInstaller {
     const val REPO = "RustTDSikikAAAA"
     const val ARTIFACT = "tg-cloud-debug-arm64"
 
+    /**
+     * The branch whose builds this app updates from.
+     *
+     * A branch, not `main`, because `main` only moves when a pull request is
+     * merged — so updating from `main` would mean the phone never sees a build
+     * that CI has not already proven on a merge. This names the branch the
+     * session works on; when it changes, this line changes with it.
+     */
+    const val BRANCH = "arena/02f794b7-rusttdsikikaaaa"
+
     /** A file that has been downloaded, and what was learned about it. */
     data class Downloaded(
         val file: File,
@@ -95,8 +105,12 @@ object UpdateInstaller {
     suspend fun download(context: Context, token: String = ""): Result<Downloaded> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val runId = newestSuccessfulRun(token)
-                val url = artifactUrl(runId, token)
+                // Not "the newest successful run": that run's artifact may have
+                // expired (14-day retention), or — after this branch merges — the
+                // branch may have stopped building altogether. The updater then
+                // offers a build that cannot be downloaded, forever, which reads
+                // as a broken updater rather than as old metadata.
+                val (runId, url) = newestDeliverableApk(token)
                 val target = File(updateDir(context), "update-$runId.apk")
                 if (!target.exists() || target.length() == 0L) {
                     fetch(url, token, target)
@@ -149,15 +163,39 @@ object UpdateInstaller {
 
     // --- network -----------------------------------------------------------
 
-    private fun newestSuccessfulRun(token: String): Long {
-        val url = "https://api.github.com/repos/$OWNER/$REPO/actions/workflows/ci.yml/runs" +
-            "?branch=arena/02f794b7-rusttdsikikaaaa&status=success&per_page=1"
-        val body = getText(url, token)
-        // Deliberately minimal parsing: the shape is one run object, and pulling
-        // in a JSON library for two numbers is not worth a dependency.
-        val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(body)?.groupValues?.get(1)
-            ?: error("could not read the newest run id")
-        return id.toLong()
+    /**
+     * The newest run on this branch that has an APK artifact still alive.
+     *
+     * A successful run is not automatically a downloadable one: "green" and "alive" are
+     * different questions, and the difference is what a person sees: a green run
+     * whose artifact expired produces a download error that names GitHub, not a
+     * clear "no newer build is available".
+     *
+     * Bounded: `per_page=10` and stop at the first hit. GitHub allows 60
+     * unauthenticated requests an hour, and an unbounded walk over a long branch
+     * would spend them all in one press of the button.
+     */
+    private fun newestDeliverableApk(token: String): Pair<Long, String> {
+        val listing = getText(
+            "https://api.github.com/repos/$OWNER/$REPO/actions/workflows/ci.yml/runs" +
+                "?branch=$BRANCH&status=success&per_page=10",
+            token,
+        )
+        val runIds = Regex("\"id\"\\s*:\\s*(\\d+)").findAll(listing)
+            .mapNotNull { it.groupValues.getOrNull(1)?.toLongOrNull() }
+            .distinct()
+            .take(10)
+            .toList()
+        if (runIds.isEmpty()) error("no successful build on ${BRANCH}")
+        var lastReason = "no APK attached to the last ${runIds.size} build(s)"
+        for (runId in runIds) {
+            val url = runCatching { artifactUrl(runId, token) }.getOrElse { t ->
+                lastReason = t.message ?: "artifact listing failed"
+                null
+            } ?: continue
+            return runId to url
+        }
+        error(lastReason)
     }
 
     private fun artifactUrl(runId: Long, token: String): String {
