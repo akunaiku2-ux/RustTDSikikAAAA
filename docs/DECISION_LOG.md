@@ -2019,3 +2019,32 @@ verified from the artifact, and the result path is compiled and unit-tested — 
 sentence on the screen after a real in-place update has never been read on hardware.
 The next device session should be: press Update, confirm, let it install, then check
 that the versionCode in Settings rose and the Telegram session is still signed in.
+
+### D-061 addendum — the updater was downloading the CI logs
+
+**Date:** 2026-12-14 · **Evidence:** runs `49232111554` (red), `49232816546` (green, 330)
+
+After D-061 was written, running the *actual* request against the live API showed two
+more faults in the same function. Both would have looked like "download failed" on a
+phone, and neither could be caught by the compiler.
+
+**Run ids were taken from any `"id"` field.** The response also carries the
+repository's own `id`, which the pattern read as a run id. Every request for that
+"run" 404s, so the walk over ten candidates spent its ten tries on nonsense.
+
+**The artifact id was the first artifact in the list.** A run publishes seven — the
+logs of each job, the gradle reports, and the APK. The first is `logs-rust-check`.
+Pressing Update downloaded a zip of CI logs, and the failure appeared two steps later
+as "the download is not an APK", which points at the APK rather than at the choice.
+
+Both parsers are now pure functions (`runIdsFromListing`, `artifactFromListing`) that
+the production path calls, and `ApiShapeTest` feeds them trimmed copies of real
+responses. The test keeps the naive pattern as an explicit failing case, so the reason
+for the URL-based pattern survives a future "simplification" — and records what the
+naive pattern actually catches (the two run ids and the repository id, but *not*
+`workflow_id` or `check_suite_id`, which the pattern's closing quote excludes). The
+first version of that assertion claimed otherwise and failed, which is the healthy
+direction: a test that passes on a wrong premise is worth less than one that fails.
+
+Expiry is checked before the download: an expired artifact is still listed and still
+answers 410.
