@@ -323,9 +323,22 @@ object UpdateInstaller {
             if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
         }
         try {
-            if (conn.responseCode !in 200..299) {
-                error("GitHub answered ${conn.responseCode}")
+            val code = conn.responseCode
+            if (code == 403 || code == 429) {
+                // Unauthenticated GitHub allows 60 requests an hour, and a failed
+                // update is exactly when someone presses the button repeatedly.
+                // Saying "rate limited" sends them to wait; "download failed"
+                // sends them to uninstall and reinstall, which is the thing this
+                // whole path exists to avoid.
+                val reset = conn.getHeaderField("X-RateLimit-Reset")
+                error(
+                    "GitHub is rate-limiting this device" +
+                        (if (reset != null) " (until ${reset.toLongOrNull()?.let { java.util.Date(it * 1000) }})" else "") +
+                        ". Wait a few minutes and try again."
+                )
             }
+            if (code == 404) error("GitHub returned 404 — the run or artifact is gone")
+            if (code !in 200..299) error("GitHub answered $code")
             return conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
@@ -378,14 +391,19 @@ object UpdateInstaller {
                 conn.disconnect()
             }
         }
-        ZipFile(zip).use { z ->
-            val entry = z.entries().toList().firstOrNull { it.name.endsWith(".apk") }
-                ?: error("the artifact contains no APK")
-            z.getInputStream(entry).use { input ->
-                target.outputStream().use { out -> input.copyTo(out) }
+        try {
+            ZipFile(zip).use { z ->
+                val entry = z.entries().toList().firstOrNull { it.name.endsWith(".apk") }
+                    ?: error("the artifact contains no APK")
+                z.getInputStream(entry).use { input ->
+                    target.outputStream().use { out -> input.copyTo(out) }
+                }
             }
+        } finally {
+            // ~22 MB per attempt, and a failed attempt used to leave it behind: the
+            // retry path is exactly when that adds up.
+            zip.delete()
         }
-        zip.delete()
     }
 
     /**
