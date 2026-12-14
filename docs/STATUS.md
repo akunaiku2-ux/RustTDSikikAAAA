@@ -28,13 +28,14 @@ targetSdk 37.
 
 | Capacity | Test evidence |
 |---|---|
-| Multi-part upload → reassemble → whole-file digest | 346 Rust tests, run `49215323435` |
-| A real picked file, sealed and uploaded in batches | 101 Kotlin tests, run `49217098948` |
+| Multi-part upload → reassemble → whole-file digest | 352 Rust tests, run `49234153133` |
+| A real picked file, sealed and uploaded in batches | 117 Kotlin tests, run `49234153133` |
 | The library: many files, each with its own manifest | `DriveLibrary`, `DriveFileRowTest` |
 | Download a stored file back and unseal it | `FileUploadFlow.download` |
 | Delete: record first, messages second, honest counts | `delete_parts`, R15 |
 | Rename without re-uploading | `RenameRuleTest` |
-| Refuse an oversized file before allocating | `FileSizeLimitTest` |
+| Seal a file larger than the heap, one chunk at a time | `seal_file` (4 tests), `encrypt_file_streaming` round trip, `SealedSource` |
+| Refuse an oversized file before allocating (fallback path only) | `FileSizeLimitTest` |
 | Resume without re-hashing the whole file | `source_shape_still_matches` test |
 | Per-file channel target (`access_hash` stored) | `FileTargetTest` |
 | Install a new build from inside the app | `UpdateInstaller`, `InstallResultReceiver`, `UpdateVerdictTest`, `InstallStatusTextTest` |
