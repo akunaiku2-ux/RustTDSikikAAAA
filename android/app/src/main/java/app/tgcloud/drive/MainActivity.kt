@@ -1,17 +1,22 @@
 package app.tgcloud.drive
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Bundle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
-import androidx.lifecycle.lifecycleScope
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -21,19 +26,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import android.content.ClipData
-import android.content.ClipboardManager
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import app.tgcloud.drive.bridge.CoreBridge
 import app.tgcloud.drive.bridge.KeystoreKeys
 import app.tgcloud.drive.bridge.ffi.CoreStatus
@@ -45,6 +45,10 @@ import app.tgcloud.drive.bridge.ffi.UploadTarget
 import app.tgcloud.drive.ui.ChannelPickerScreen
 import app.tgcloud.drive.ui.LoginScreen
 import app.tgcloud.drive.ui.TgCloudTheme
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Single activity (see docs/ARCHITECTURE.md §11.2). UI is thin: Compose +
@@ -175,6 +179,9 @@ fun HomeScreen(
         var roundTripText by remember { mutableStateOf("") }
         var updateBusy by remember { mutableStateOf(false) }
         var updateText by remember { mutableStateOf("") }
+        var fileBusy by remember { mutableStateOf(false) }
+        var fileLines by remember { mutableStateOf<List<String>>(emptyList()) }
+        var storedEntry by remember { mutableStateOf<UploadManifestStore.Entry?>(null) }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -189,6 +196,9 @@ fun HomeScreen(
         probed = true
         lastCrash = CrashLog.readOrNull(activity)
         accountIds = CoreBridge.storedAccountIds()
+        // Read on every start, not only after an upload: a file uploaded in a
+        // previous session is exactly the case this exists for.
+        storedEntry = UploadManifestStore.load(activity)
     }
 
     Column(
@@ -436,6 +446,85 @@ fun HomeScreen(
 
         if (roundTripText.isNotEmpty()) {
             Text(text = roundTripText, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Real files: pick one, seal it, upload it in verified parts, and keep the
+        // manifest so it can be fetched back later — including after a restart.
+        //
+        // Distinct from the test above on purpose. That one proves the transport
+        // with bytes nobody wants; this one proves it with a file the user chose,
+        // and it leaves something behind that can be downloaded again.
+        val pickFile = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            fileBusy = true
+            fileLines = listOf("Reading the chosen file…")
+            scope.launch {
+                val report = guardedStep("uploadChosenFile") {
+                    val context = activity.applicationContext
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    } ?: return@guardedStep "Could not read the chosen file."
+                    if (bytes.isEmpty()) return@guardedStep "The chosen file is empty."
+                    val display = withContext(Dispatchers.IO) {
+                        queryDisplayName(context, uri) ?: "picked-${bytes.size}.bin"
+                    }
+                    val run = FileUploadFlow.run(
+                        context = context,
+                        name = display,
+                        plaintext = bytes,
+                        onProgress = { line -> fileLines = listOf(line) },
+                    )
+                    storedEntry = UploadManifestStore.load(context) ?: storedEntry
+                    run.lines().joinToString("\n")
+                }
+                fileLines = report.split("\n").filter { it.isNotBlank() }
+                fileBusy = false
+            }
+        }
+
+        Button(
+            enabled = !fileBusy,
+            onClick = { pickFile.launch(arrayOf("*/*")) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (fileBusy) "Uploading…" else "Upload a real file & verify")
+        }
+
+        fileLines.forEach { line ->
+            Text(text = line, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // What the last upload left behind. Shown because a file whose bytes are on
+        // Telegram but whose manifest is gone cannot be fetched back, and the user
+        // should be able to see that state rather than discover it later.
+        val entry = storedEntry
+        if (entry != null) {
+            Text(text = "Stored: ${entry.describe()}", style = MaterialTheme.typography.bodySmall)
+            Button(
+                enabled = !fileBusy,
+                onClick = {
+                    fileBusy = true
+                    scope.launch {
+                        val out = File(
+                            activity.getExternalFilesDir(null) ?: activity.filesDir,
+                            entry.name,
+                        )
+                        val result = FileUploadFlow.download(
+                            context = activity.applicationContext,
+                            entry = entry,
+                            plaintextOut = out,
+                            onProgress = { line -> fileLines = listOf(line) },
+                        ).let { r -> if (r.ok) r.message else "Not verified: ${r.message}" }
+                        fileLines = listOf(result)
+                        fileBusy = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (fileBusy) "Working…" else "Download it back and check the bytes")
+            }
         }
 
         // Self-update: fetch the newest CI build and install it over this one.
@@ -843,3 +932,21 @@ internal fun coreStatusLine(status: CoreStatus?, probed: Boolean): String {
     return "Rust core: ready — ${status.coreVersion} · $arch · $abi · " +
         "$sessions · ${CoreBridge.nativeStatusLine()}"
 }
+
+/**
+ * The name a picked document should be stored under.
+ *
+ * `OpenDocument` hands back a content URI whose last path segment is an opaque
+ * number; a drive that shows "1234567" instead of "taxes.pdf" loses the one piece
+ * of information the user needs to tell two files apart. The provider's display
+ * name is the real name, and the fallback keeps the extension so a later download
+ * still opens in the right app.
+ */
+internal fun queryDisplayName(context: android.content.Context, uri: android.net.Uri): String? =
+    runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (index < 0) null else cursor.getString(index)
+        }
+    }.getOrNull()
