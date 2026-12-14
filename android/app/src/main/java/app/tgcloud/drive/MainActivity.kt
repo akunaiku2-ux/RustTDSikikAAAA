@@ -68,6 +68,29 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { CoreBridge.flushSession() }
     }
 
+    /**
+     * Delivers an install result to the screen while the activity is alive.
+     *
+     * [onStop] is where the app went to the background to show the installer. If
+     * the install **succeeds** the process is replaced and the next start reads
+     * the stored sentence; if it **fails** nothing restarts and this activity
+     * comes back exactly as it was — so without this hook the one case a person
+     * most needs explained is the one that says nothing.
+     *
+     * Kept as a plain callback rather than reading prefs in a composable: the
+     * store's `consume` has a side effect, and a recomposition must not eat a
+     * message.
+     */
+    override fun onResume() {
+        super.onResume()
+        installResult?.invoke(
+            app.tgcloud.drive.InstallResultReceiver.Store.consume(this) ?: return
+        )
+    }
+
+    /** Set by the composition; called with a sentence from the install receiver. */
+    var installResult: ((String) -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -204,11 +227,22 @@ fun HomeScreen(
     val activity = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    // The activity outlives recompositions; hand it a way to push an install
+    // result into this state without the activity knowing about Compose.
+    androidx.compose.runtime.DisposableEffect(activity) {
+        activity.installResult = { sentence -> updateText = sentence }
+        onDispose { activity.installResult = null }
+    }
+
     LaunchedEffect(Unit) {
         status = CoreBridge.coreStatus()
         probed = true
         lastCrash = CrashLog.readOrNull(activity)
         accountIds = CoreBridge.storedAccountIds()
+        // The result of an install that finished while the app was in the
+        // background — which is what an in-place update is. Without this the
+        // screen could only ever report "Installing…", never what happened.
+        InstallResultReceiver.Store.consume(activity)?.let { updateText = it }
     }
 
     // Read on every start and after every upload: a file uploaded in a previous

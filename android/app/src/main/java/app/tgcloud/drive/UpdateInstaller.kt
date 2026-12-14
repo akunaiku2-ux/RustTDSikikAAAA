@@ -128,7 +128,14 @@ object UpdateInstaller {
             }
         }
 
-    /** Ask the system to install [file]. The system shows its own confirmation. */
+    /**
+     * Ask the system to install [file]. The system shows its own confirmation.
+     *
+     * [onLaunched] means "handed to the system", and nothing more: it fires the
+     * moment the session is committed, which is before Android has decided
+     * anything. Calling it "installed" would be the same class of lie as claiming
+     * an upload whose bytes were never read back.
+     */
     fun install(context: Context, file: File, onLaunched: () -> Unit = {}) {
         val apk = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
         val params = PackageInstaller.SessionParams(
@@ -143,18 +150,54 @@ object UpdateInstaller {
                     session.fsync(out)
                 }
             } ?: error("could not open the downloaded APK")
-            val intent = Intent(context, MainActivity::class.java)
+            // Delivered to the receiver, not the activity. It used to point at
+            // MainActivity, which does nothing with a PackageInstaller extra — so
+            // the result of every install was silently dropped on the floor.
+            val intent = Intent(context, InstallResultReceiver::class.java)
+                .setPackage(context.packageName)
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Mutable is required: the system *adds* EXTRA_STATUS to this
+                // intent before delivering it.
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
-            val pending = PendingIntent.getActivity(
+            val pending = PendingIntent.getBroadcast(
                 context, sessionId, intent, flags
             )
             session.commit(pending.intentSender)
             onLaunched()
         }
+    }
+
+    /**
+     * What the system actually said about a finished install session.
+     *
+     * Android reports the outcome to the `PendingIntent` the session was committed
+     * with, *after* [install] has already returned — so the screen has to read it
+     * separately, from the intent that comes back. Until it does, "Installing…" is
+     * a statement about the request, not about the result.
+     *
+     * Pure, because the mapping is the part that can be wrong: an unmapped status
+     * becomes "unknown", never "success".
+     */
+    fun statusText(status: Int): String = when (status) {
+        PackageInstaller.STATUS_SUCCESS ->
+            "Installed. The app will restart on its own; the session is untouched."
+        PackageInstaller.STATUS_FAILURE_ABORTED -> "Install cancelled."
+        PackageInstaller.STATUS_FAILURE_BLOCKED ->
+            "Android blocked the install. Allow installs from this app in Settings, then retry."
+        PackageInstaller.STATUS_FAILURE_CONFLICT ->
+            "Android rejected the update: a build with the same or a higher version is installed. " +
+                "This APK's versionCode is not greater than the installed one."
+        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+            "This build does not fit this device (ABI or Android version)."
+        PackageInstaller.STATUS_FAILURE_INVALID ->
+            "The downloaded file is not a valid APK."
+        PackageInstaller.STATUS_FAILURE_STORAGE ->
+            "Not enough free storage to install the update."
+        PackageInstaller.STATUS_PENDING_USER_ACTION -> "Waiting for your confirmation."
+        else -> "Install finished with status $status (unknown)."
     }
 
     /** The app's private cache, cleared by the system if storage runs low. */

@@ -35,6 +35,13 @@
                 android:resource="@xml/update_paths" />
         </provider>
 
+        <!-- The outcome of a PackageInstaller session. The system delivers the
+             PendingIntent we committed, so this must be exported="false": nothing
+             else has any business telling the app that an install finished. -->
+        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
