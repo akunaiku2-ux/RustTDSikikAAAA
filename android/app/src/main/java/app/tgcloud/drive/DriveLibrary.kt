@@ -175,7 +175,13 @@ object DriveLibrary {
      * it, and no two stored files collide.
      */
     internal fun downloadName(file: DriveFile): String {
-        val safe = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)
+        // `..` is collapsed explicitly: the digest prefix already prevents a
+        // traversal, but a name that still contains `..` is a trap for the next
+        // place that builds a path out of it.
+        val safe = file.name
+            .replace("..", "_")
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .take(60)
         val tag = file.wholeSha256.take(8).ifEmpty {
             MessageDigest.getInstance("SHA-256")
                 .digest(file.name.toByteArray())

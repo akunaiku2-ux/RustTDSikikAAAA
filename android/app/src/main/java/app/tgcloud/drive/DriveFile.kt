@@ -51,7 +51,11 @@ internal fun humanBytes(bytes: Long): String {
     val units = listOf("kB", "MB", "GB", "TB")
     var value = bytes / 1_000.0
     var unit = 0
-    while (value >= 1_000 && unit < units.lastIndex) {
+    // Promote on the *rounded* value, not the raw one. 999,999,999 divides to
+    // 999.999999 MB, which passes a plain `>= 1000` test and then prints as
+    // "1000 MB" — a size that reads as a thousand of the smaller unit, which is
+    // exactly what a reader assumes the code got wrong.
+    while (unit < units.lastIndex && roundsTo(value) >= 1_000) {
         value /= 1_000.0
         unit += 1
     }
@@ -59,4 +63,9 @@ internal fun humanBytes(bytes: Long): String {
     // on a three-digit number is precision nobody asked for.
     val text = if (value >= 100) "%.0f".format(value) else "%.1f".format(value)
     return "$text ${units[unit]}"
+}
+
+/** The same rounding the label uses, so promotion and display cannot disagree. */
+private fun roundsTo(value: Double): Double =
+    if (value >= 100) "%.0f".format(value).toDouble() else "%.1f".format(value).toDouble()
 }

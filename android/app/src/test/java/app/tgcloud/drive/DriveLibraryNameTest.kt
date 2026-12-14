@@ -47,6 +47,12 @@ class DriveLibraryNameTest {
         assertFalse("no path separator may survive", name.contains("/"))
         assertFalse("no parent-directory hop may survive", name.contains(".."))
         assertTrue("it is still recognisable", name.contains("passwd"))
+        // The first version only replaced characters outside the allowed set, and
+        // `.` is allowed — so "../../etc/passwd" became "12345678-.._.._etc_passwd".
+        // Harmless inside one directory, and a trap for the next place that builds
+        // a path from it, so `..` is collapsed explicitly.
+        // Exactly the collapsed form: ".." replaced, "/" replaced, the rest kept.
+        assertEquals("12345678-____etc_passwd", name)
     }
 
     @Test

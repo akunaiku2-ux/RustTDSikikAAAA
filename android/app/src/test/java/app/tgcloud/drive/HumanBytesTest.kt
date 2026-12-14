@@ -40,6 +40,16 @@ class HumanBytesTest {
     }
 
     @Test
+    fun theBoundaryBelowAThousandPromotesInsteadOfPrintingAThousand() {
+        // The bug this found: 999,999,999 divides to 999.999999 MB, passes a plain
+        // `>= 1000` check, and then rounds up to "1000 MB". Promotion now happens on
+        // the rounded value, so the label and the choice of unit cannot disagree.
+        assertEquals("1.0 GB", humanBytes(999_999_999))
+        assertEquals("1.0 TB", humanBytes(999_999_999_999))
+        assertEquals("1.0 MB", humanBytes(999_999))
+    }
+
+    @Test
     fun threeDigitSizesDropTheDecimalTheyDidNotEarn() {
         // 512 MB, not 512.0 MB; 1.4 MB keeps its decimal because it means something.
         assertEquals("512 MB", humanBytes(512_000_000))
