@@ -33,8 +33,8 @@
 //! `Debug`. The account id returned to the UI is a numeric Telegram user id.
 
 use crate::api::{open_store, BridgeError, SessionKeys};
-use std::sync::{Arc, Mutex, MutexGuard};
 use sha2::Digest;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tg_telegram::live::GrammersClient;
 use tg_telegram::login::{LoginFailure, LoginNext, LoginSession};
@@ -1536,7 +1536,11 @@ mod tests {
 
         let mut cursor = 0u64;
         for p in &manifest.parts {
-            assert_eq!(p.offset, cursor, "part {} starts where the last one ended", p.index);
+            assert_eq!(
+                p.offset, cursor,
+                "part {} starts where the last one ended",
+                p.index
+            );
             cursor += p.len;
         }
         assert_eq!(cursor, manifest.total_bytes);
