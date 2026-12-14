@@ -34,11 +34,10 @@ use sha2::{Digest, Sha256};
 
 use crate::container::{encrypt_record, header_hash, AadMode};
 use crate::kdf::xor_keystream;
-use crate::object::{NameProtection, ObjectHeader};
 use crate::slots::WrappedSlot;
 use crate::{
-    base64_encode, CoreError, CoreResult, Key32, DEFAULT_CHUNK_SIZE, FORMAT_MAGIC, FORMAT_VERSION,
-    NONCE_PREFIX_LEN, TAG_LEN,
+    base64_encode, CoreError, CoreResult, Key32, NameProtection, ObjectHeader, TAG_LEN,
+    DEFAULT_CHUNK_SIZE, FORMAT_MAGIC, FORMAT_VERSION, NONCE_PREFIX_LEN,
 };
 
 /// How many plaintext bytes are read at a time while hashing.
@@ -116,7 +115,7 @@ pub fn plan_file_seal(
         v: FORMAT_VERSION,
         chunk_size,
         nonce_prefix_b64: base64_encode(&prefix),
-        tag_len: TAG_LEN as u8,
+        tag_len: crate::TAG_LEN as u8,
         plaintext_size,
         plaintext_sha256: plaintext_sha256.to_string(),
         name: NameProtection::Sealed {
