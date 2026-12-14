@@ -6,11 +6,17 @@ transfers, splitting, indexing, encryption, streaming, torrents — is written i
 **Rust**; the Android UI is a thin **Kotlin + Jetpack Compose (Material 3
 Expressive)** layer.
 
-> ⚠️ **Status: F7 (streaming + part manifests).** Login, the sealed session
-> vault, the TGCE encryption container and loopback range streaming exist and
-> are covered by CI. **Upload/download are not wired yet**, so the app does not
-> move your files today — the only thing to try is the on-screen self-tests.
-> See [`docs/STATUS.md`](docs/STATUS.md) for the live phase status and evidence.
+> ⚠️ **Status: files move, on one device, under test.** Sign in with your own
+> account, pick a channel, and a chosen file is sealed, split into parts, posted,
+> fetched back and compared byte for byte. A single-part round trip is **proven on a
+> phone**; the multi-part path, the file list, delete and rename are **tested and
+> green in CI but have never run on hardware**. Nothing here has been reviewed by
+> anyone outside this repository, and the committed signing key is a public test
+> key, not a secret.
+> See [`docs/STATUS.md`](docs/STATUS.md) for what works today, what is tested but
+> not yet on a phone, and what is not done. The F0–F9 gate record — each phase's run
+> id, commit, and artifact size — is kept in
+> [`docs/ARCHIVE_GATES.md`](docs/ARCHIVE_GATES.md).
 
 ## Not affiliated with Telegram
 
