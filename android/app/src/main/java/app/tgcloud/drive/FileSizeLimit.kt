@@ -15,20 +15,26 @@ package app.tgcloud.drive
  * here, before anything is allocated, and says the file is too big rather than
  * failing later in a place that looks like a bug in the drive.
  *
- * This is a **capacity limit, not a design limit.** Streaming the seal (read a chunk,
- * encrypt, write, repeat) removes it; that is a change to the crypto API, and until
- * it exists, saying "up to here" is more honest than hoping.
+ * This is **no longer the app's limit.** `SealedSource` seals streamed files one chunk
+ * at a time, so anything with a declared size goes through that path and no size cap
+ * applies. What remains here is the fallback: a provider that will not report a size
+ * leaves no choice but to read the stream, and reading is where the doubling bites.
+ *
+ * Kept rather than deleted because the fallback is real — `OpenableColumns.SIZE` is
+ * advisory — and a fallback without a limit is the crash this file was written to
+ * prevent.
  */
 internal object FileSizeLimit {
 
     /**
-     * Bytes the app will attempt in one file.
+     * Bytes the **in-memory fallback** will attempt in one file.
      *
-     * 64 MB, chosen so the peak stays under ~130 MB: inside the large-heap ceiling of
+     * 64 MiB, chosen so the peak stays under ~130 MB: inside the large-heap ceiling of
      * a modest Android 8+ device with the UI, the Compose runtime, and a session open.
-     * It is well below what a phone *can* do, on purpose — the failure mode of a
-     * number that is too generous is a crash on the user's real phone, which CI will
-     * never see.
+     * Deliberately well below what a phone *can* do — the failure mode of a number
+     * that is too generous is a crash on the user's real phone, which CI will never see.
+     *
+     * Files with a known size do not consult this at all.
      */
     const val MAX_ONE_SHOT_BYTES: Long = 64L * 1024 * 1024
 
@@ -42,7 +48,7 @@ internal object FileSizeLimit {
      * and the user's next question will be "how big can it be".
      */
     fun refusal(bytes: Long): String =
-        "This file is ${humanBytes(bytes)}. This build seals in memory, so it can " +
-            "take up to ${humanBytes(MAX_ONE_SHOT_BYTES)} per file — " +
-            "anything larger needs the streaming seal, which does not exist yet."
+        "This file is ${humanBytes(bytes)} and its provider does not report a size, so " +
+            "it has to be read into memory. That path stops at " +
+            "${humanBytes(MAX_ONE_SHOT_BYTES)}; files with a known size have no such limit."
 }

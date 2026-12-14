@@ -42,6 +42,17 @@ class FileSizeLimitTest {
     }
 
     @Test
+    fun theRefusalMakesClearTheLimitIsTheFallbackNotTheApp() {
+        // The limit only applies when a provider will not say how large a file is.
+        // A message that blamed the app would be wrong now that streamed sealing
+        // exists, and would teach the user that large files are impossible when they
+        // are not.
+        val text = FileSizeLimit.refusal(1L * 1024 * 1024)
+        assertTrue(text, text.contains("does not report a size"))
+        assertTrue(text, text.contains("no such limit"))
+    }
+
+    @Test
     fun theRefusalNamesTheLimitAndTheReason() {
         // The numbers are decimal MB, because that is what humanBytes prints: 64 MiB
         // reads as "67.1 MB" and 300 MiB as "315 MB". Checked, not assumed — an
@@ -50,8 +61,8 @@ class FileSizeLimitTest {
         assertTrue(text, text.contains("315 MB"))
         assertTrue("names the limit", text.contains("67.1 MB"))
         assertTrue(
-            "says why, and that it is not permanent",
-            text.contains("streaming") || text.contains("in memory")
+            "says the limit is the memory path, not the drive",
+            text.contains("read into memory")
         )
     }
 }

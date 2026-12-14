@@ -480,36 +480,45 @@ fun HomeScreen(
             scope.launch {
                 val report = guardedStep("uploadChosenFile") {
                     val context = activity.applicationContext
-                    // Size first, bytes second. Reading a 300 MB file into a
-                    // ByteArray to discover it is too large kills the process before
-                    // any sentence can be shown; the question is cheap to answer from
-                    // the provider's metadata.
                     val declared = withContext(Dispatchers.IO) { querySizeBytes(context, uri) }
-                    if (declared != null && !FileSizeLimit.accepts(declared)) {
-                        return@guardedStep if (declared == 0L) {
-                            "The chosen file is empty."
-                        } else {
-                            FileSizeLimit.refusal(declared)
-                        }
-                    }
-                    val bytes = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    } ?: return@guardedStep "Could not read the chosen file."
-                    if (bytes.isEmpty()) return@guardedStep "The chosen file is empty."
-                    // A provider that reports no size gets checked after the read
-                    // rather than skipped: the limit still applies.
-                    if (!FileSizeLimit.accepts(bytes.size.toLong())) {
-                        return@guardedStep FileSizeLimit.refusal(bytes.size.toLong())
+                    if (declared == 0L) {
+                        return@guardedStep "The chosen file is empty."
                     }
                     val display = withContext(Dispatchers.IO) {
-                        queryDisplayName(context, uri) ?: "picked-${bytes.size}.bin"
+                        queryDisplayName(context, uri) ?: "picked-${declared ?: 0}.bin"
                     }
-                    val run = FileUploadFlow.run(
-                        context = context,
-                        name = display,
-                        plaintext = bytes,
-                        onProgress = { line -> fileLines = listOf(line) },
-                    )
+
+                    // Two paths, chosen by size, one behaviour.
+                    //
+                    // Small files go through the in-memory seal, which is simpler and
+                    // already device-proven. Anything larger is copied to the cache and
+                    // sealed one chunk at a time, so the file never has to fit in the
+                    // heap — which is what "no size limit" actually means here.
+                    val run = if (declared != null) {
+                        fileLines = listOf("Sealing $display (streamed)…")
+                        val sealed = SealedSource.seal(context, uri, display)
+                        FileUploadFlow.uploadSealed(
+                            context = context,
+                            sealed = sealed,
+                            onProgress = { line -> fileLines = listOf(line) },
+                        )
+                    } else {
+                        // A provider that will not say how large the file is: read it,
+                        // and let the size check decide whether that was wise.
+                        val bytes = withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        } ?: return@guardedStep "Could not read the chosen file."
+                        if (bytes.isEmpty()) return@guardedStep "The chosen file is empty."
+                        if (!FileSizeLimit.accepts(bytes.size.toLong())) {
+                            return@guardedStep FileSizeLimit.refusal(bytes.size.toLong())
+                        }
+                        FileUploadFlow.run(
+                            context = context,
+                            name = display,
+                            plaintext = bytes,
+                            onProgress = { line -> fileLines = listOf(line) },
+                        )
+                    }
                     run.lines().joinToString("\n")
                 }
                 fileLines = report.split("\n").filter { it.isNotBlank() }
