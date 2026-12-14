@@ -61,8 +61,14 @@ class ApiShapeTest {
             .distinct()
             .toList()
         assertFalse("must not equal the truth", naive == UpdateInstaller.runIdsFromListing(RUNS))
-        assertTrue("it picks up workflow_id", naive.contains(291427430L))
-        assertTrue("and the repository id", naive.contains(1493249228L))
+        // Exactly what the pattern catches: the two real run ids, plus the
+        // repository's own id. (`workflow_id` and `check_suite_id` do NOT match —
+        // the pattern needs the closing quote — which is worth stating, because the
+        // first version of this test asserted they did and failed.)
+        assertEquals(
+            listOf(49230406812L, 49228928647L, 1493249228L),
+            naive,
+        )
     }
 
     @Test
