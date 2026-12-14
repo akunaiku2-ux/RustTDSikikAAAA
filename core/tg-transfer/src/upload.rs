@@ -894,7 +894,7 @@ mod tests {
             "a same-size change is invisible to the shape check by design"
         );
         assert!(
-            source_still_matches(&manifest, &path.to_string_lossy()).unwrap() == false,
+            !source_still_matches(&manifest, &path.to_string_lossy()).unwrap(),
             "the full check does catch it"
         );
 
