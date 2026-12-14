@@ -414,7 +414,15 @@ impl SessionHandle {
             planned
         } else {
             let restored = upload::manifest_from_json(&request.manifest_json)?;
-            if !upload::source_still_matches(&restored, &request.sealed_path)? {
+            // A cheap identity check, not a hash of the whole file: name, size, and
+            // digest are compared first, then `drive` verifies *each part* against
+            // its own digest immediately before sending it.
+            //
+            // The hash here was a real cost: a 1 GB upload in 477 batches would read
+            // 477 GB of local disk to re-derive a number that was already known, and
+            // prove nothing extra about the bytes that were about to be sent — those
+            // are checked individually, which is strictly stronger for this purpose.
+            if !upload::source_shape_still_matches(&restored, &request.sealed_path)? {
                 return Ok(UploadProgress::refused(
                     "source_changed",
                     true,

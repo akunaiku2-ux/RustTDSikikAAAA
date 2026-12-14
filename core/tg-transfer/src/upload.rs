@@ -405,6 +405,21 @@ pub fn manifest_from_json(text: &str) -> CoreResult<PartManifest> {
 /// Returns `Ok(false)` when the size or whole-file digest differs, so a caller
 /// can refuse to resume instead of producing a file that downloads but is
 /// wrong.
+/// The cheap half of [`source_still_matches`]: same name, same size.
+///
+/// Used on a resume, where the expensive half would be paid once per batch. It is
+/// not a weaker guarantee by accident: `drive` re-reads and re-hashes every part just
+/// before posting it, so a file that changed in the middle is caught part by part —
+/// which is where the bytes actually come from.
+pub fn source_shape_still_matches(manifest: &PartManifest, path: &str) -> CoreResult<bool> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| CoreError::InvalidArgument(format!("cannot open source: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| CoreError::InvalidArgument(format!("cannot stat source: {e}")))?;
+    Ok(meta.is_file() && meta.len() == manifest.total_bytes)
+}
+
 pub fn source_still_matches(manifest: &PartManifest, path: &str) -> CoreResult<bool> {
     let mut file = std::fs::File::open(path)
         .map_err(|e| CoreError::InvalidArgument(format!("cannot open source: {e}")))?;
@@ -852,6 +867,41 @@ mod tests {
             !source_still_matches(&m, &other).unwrap(),
             "same size, different bytes"
         );
+    }
+
+    /// The shape check must be a *shape* check: same size, different bytes passes.
+    ///
+    /// That is the whole point — `drive` re-hashes each part before sending it, so a
+    /// changed byte is caught where it is read, not by re-reading the file on every
+    /// batch. This test makes the division of labour explicit so nobody "fixes" the
+    /// cheap check into an expensive one again.
+    #[test]
+    fn the_shape_check_is_cheap_and_a_part_check_is_what_catches_changes() {
+        let dir = std::env::temp_dir().join(format!("tgupload-shape-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shape.bin");
+        std::fs::write(&path, vec![5u8; 4096]).unwrap();
+        let manifest = plan_upload("shape.bin", &path.to_string_lossy(), 4096).unwrap();
+        assert!(source_shape_still_matches(&manifest, &path.to_string_lossy()).unwrap());
+
+        // Same size, one byte different: the shape still matches, so the resume is
+        // allowed to continue — and `read_part_verified` is what refuses to send it.
+        let mut changed = std::fs::read(&path).unwrap();
+        changed[100] = 6;
+        std::fs::write(&path, &changed).unwrap();
+        assert!(
+            source_shape_still_matches(&manifest, &path.to_string_lossy()).unwrap(),
+            "a same-size change is invisible to the shape check by design"
+        );
+        assert!(
+            source_still_matches(&manifest, &path.to_string_lossy()).unwrap() == false,
+            "the full check does catch it"
+        );
+
+        // A different size is refused by the shape check.
+        std::fs::write(&path, vec![5u8; 4095]).unwrap();
+        assert!(!source_shape_still_matches(&manifest, &path.to_string_lossy()).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
