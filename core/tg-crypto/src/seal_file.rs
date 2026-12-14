@@ -33,9 +33,9 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::container::{encrypt_record, header_hash, AadMode};
-use crate::object::{ObjectHeader, NameProtection};
-use crate::slots::WrappedSlot;
 use crate::kdf::xor_keystream;
+use crate::object::{NameProtection, ObjectHeader};
+use crate::slots::WrappedSlot;
 use crate::{
     base64_encode, CoreError, CoreResult, Key32, DEFAULT_CHUNK_SIZE, FORMAT_MAGIC, FORMAT_VERSION,
     NONCE_PREFIX_LEN, TAG_LEN,
@@ -287,7 +287,10 @@ mod tests {
         let header = open_header(&blob).expect("header");
         assert_eq!(header.plaintext_size, plain.len() as u64);
         let read = open_range(&blob, &material()[0], 0, plain.len() as u64).expect("range");
-        assert_eq!(read.plaintext, plain, "the streamed file must decrypt identically");
+        assert_eq!(
+            read.plaintext, plain,
+            "the streamed file must decrypt identically"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -359,7 +362,10 @@ mod tests {
         assert_eq!(size, 0);
         let blob = std::fs::read(&out).unwrap();
         let (_, records) = split_blob(&blob).expect("split");
-        assert!(records.is_empty(), "zero plaintext bytes means zero records");
+        assert!(
+            records.is_empty(),
+            "zero plaintext bytes means zero records"
+        );
         let header = open_header(&blob).expect("header");
         assert_eq!(header.plaintext_size, 0);
         assert_eq!(header.plaintext_sha256, crate::sha256_hex(b""));
