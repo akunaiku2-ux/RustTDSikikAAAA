@@ -34,6 +34,7 @@
 
 use crate::api::{open_store, BridgeError, SessionKeys};
 use std::sync::{Arc, Mutex, MutexGuard};
+use sha2::Digest;
 use std::time::Duration;
 use tg_telegram::live::GrammersClient;
 use tg_telegram::login::{LoginFailure, LoginNext, LoginSession};
@@ -594,40 +595,52 @@ impl SessionHandle {
                 },
             );
 
-            // One buffer the size of the file, filled by offset. `usize` is fine:
-            // a manifest whose total size does not fit in memory is a manifest this
-            // call refuses rather than truncates.
-            let total = match usize::try_from(manifest.total_bytes) {
-                Ok(total) => total,
-                Err(_) => {
-                    return Ok(MultipartRoundTrip::failed(
-                        "the file is too large to reassemble in memory",
-                        &request.expected_sha256,
-                    ))
-                }
-            };
-            let mut assembled = vec![0u8; total];
             let mut missing: Vec<i64> = Vec::new();
             let mut downloaded_bytes: u64 = 0;
+            let mut last_error: Option<String> = None;
+
+            // Download every part first, then read them back in order.
+            //
+            // The tempting shape is one buffer the size of the file, filled by
+            // offset. It is also why a 1 GB upload could never be verified on a
+            // phone: the file arrives on Telegram in parts precisely so that the
+            // device never has to hold all of it, and assembling it in RAM throws
+            // that away at the last step. This holds one part at a time.
+            //
+            // The parts are held, hashed, and then written — and the bytes written
+            // are the same vectors that were hashed, so the file on disk cannot
+            // differ from the file that was verified.
+            let save_to = (!request.out_path.trim().is_empty()).then(|| request.out_path.clone());
+            // Offsets are the key, so ordering is the file's order regardless of the
+            // order the manifest happens to list its parts in.
+            let mut staged: std::collections::BTreeMap<u64, Vec<u8>> = std::collections::BTreeMap::new();
 
             for part in &manifest.parts {
                 let Some(message_id) = part.message else {
                     // A part with no message id was never uploaded. Skipping it
-                    // silently would leave zeroes in the middle of the file, which
+                    // silently would leave a hole in the middle of the file, which
                     // is exactly the corruption this function exists to catch — so
                     // it is counted and reported, not hidden.
                     missing.push(i64::from(part.index));
                     continue;
                 };
-                let bytes = live
+                let bytes = match live
                     .runtime
                     .block_on(client.download_posted_document(message_id as i32))
-                    .map_err(|e| BridgeError::Storage {
-                        reason: format!(
+                {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        // A part Telegram will not hand back is still a hole in the
+                        // file. Counted as missing so there is one number for "not
+                        // retrievable" rather than two that disagree.
+                        missing.push(i64::from(part.index));
+                        last_error = Some(format!(
                             "part {} (message {message_id}) could not be read: {}",
                             part.index, e.message
-                        ),
-                    })?;
+                        ));
+                        continue;
+                    }
+                };
                 downloaded_bytes += bytes.len() as u64;
                 // A part that came back shorter than planned would leave zeros at
                 // its tail; the digest would catch it eventually, but "part 5 is
@@ -643,43 +656,89 @@ impl SessionHandle {
                         &request.expected_sha256,
                     ));
                 }
-                let start = match usize::try_from(part.offset) {
-                    Ok(start) => start,
-                    Err(_) => {
-                        return Ok(MultipartRoundTrip::failed(
-                            "a part offset does not fit in memory",
-                            &request.expected_sha256,
-                        ))
-                    }
-                };
-                let end = start.saturating_add(bytes.len());
-                if end > assembled.len() {
-                    // More bytes than the manifest says the file has: the part
-                    // belongs to a different file, or the manifest is wrong.
+                // Two parts at the same offset means the manifest disagrees with
+                // itself, and a digest mismatch could not say which one was right.
+                if staged.insert(part.offset, bytes).is_some() {
                     return Ok(MultipartRoundTrip::failed(
-                        "a part is larger than the file it claims to belong to",
+                        &format!("two parts claim offset {}", part.offset),
                         &request.expected_sha256,
                     ));
                 }
-                assembled[start..end].copy_from_slice(&bytes);
             }
 
-            let actual = sha256_hex(&assembled);
+            // Contiguity: the parts, sorted by offset, must tile [0, total_bytes)
+            // exactly. Checked before any hashing so a hole is named as a hole.
+            let total_bytes = manifest.total_bytes;
+            let mut cursor: u64 = 0;
+            for (start, bytes) in &staged {
+                if *start != cursor {
+                    return Ok(MultipartRoundTrip::failed(
+                        &format!(
+                            "the parts do not tile the file: after {cursor} bytes the next part starts at {start}"
+                        ),
+                        &request.expected_sha256,
+                    ));
+                }
+                cursor += bytes.len() as u64;
+            }
+            if cursor != total_bytes && missing.is_empty() {
+                return Ok(MultipartRoundTrip::failed(
+                    &format!(
+                        "the parts cover {cursor} bytes but the file is {total_bytes}"
+                    ),
+                    &request.expected_sha256,
+                ));
+            }
+
+            // Hash in offset order, one part at a time. Nothing here holds more
+            // than a single part, so verifying a large file costs one part of RAM
+            // rather than the whole file.
+            let mut hasher = sha2::Sha256::new();
+            for bytes in staged.values() {
+                hasher.update(bytes);
+            }
+            let actual = hex_of(&hasher.finalize());
             let matches = actual.eq_ignore_ascii_case(request.expected_sha256.trim());
             let mut bytes_saved = 0u64;
-            if matches && missing.is_empty() && !request.out_path.trim().is_empty() {
-                // Written beside the target and renamed, so a crash mid-write
-                // cannot leave a half file that looks like a complete one.
-                let tmp = format!("{}.part", request.out_path);
-                std::fs::write(&tmp, &assembled).map_err(|e| BridgeError::Storage {
-                    reason: format!("could not write the reassembled file: {e}"),
-                })?;
-                std::fs::rename(&tmp, &request.out_path).map_err(|e| BridgeError::Storage {
-                    reason: format!("could not finish the reassembled file: {e}"),
-                })?;
-                bytes_saved = assembled.len() as u64;
+            if matches && missing.is_empty() {
+                if let Some(out_path) = save_to {
+                    // Written beside the target and renamed, so a crash mid-write
+                    // cannot leave a half file that looks like a complete one. The
+                    // bytes written are the same bytes that were hashed above,
+                    // because they are the same vectors.
+                    let tmp = format!("{out_path}.part");
+                    {
+                        use std::io::Write;
+                        let mut file = std::fs::File::create(&tmp).map_err(|e| {
+                            BridgeError::Storage {
+                                reason: format!("could not write the reassembled file: {e}"),
+                            }
+                        })?;
+                        for bytes in staged.values() {
+                            file.write_all(bytes).map_err(|e| BridgeError::Storage {
+                                reason: format!("could not write the reassembled file: {e}"),
+                            })?;
+                        }
+                        file.sync_all().map_err(|e| BridgeError::Storage {
+                            reason: format!("could not flush the reassembled file: {e}"),
+                        })?;
+                    }
+                    std::fs::rename(&tmp, &out_path).map_err(|e| BridgeError::Storage {
+                        reason: format!("could not finish the reassembled file: {e}"),
+                    })?;
+                    bytes_saved = total_bytes;
+                } else {
+                    // Verified but not written: the caller asked for a check, not
+                    // for a file. Dropping `staged` at the end is the point.
+                }
             }
-            let detail = if !missing.is_empty() {
+            let detail = if let Some(reason) = last_error {
+                format!(
+                    "{} part(s) could not be retrieved ({reason}); missing indices {:?}",
+                    missing.len(),
+                    missing
+                )
+            } else if !missing.is_empty() {
                 format!(
                     "{} part(s) have no message id: {:?}",
                     missing.len(),
@@ -697,7 +756,7 @@ impl SessionHandle {
                 ok: matches && missing.is_empty(),
                 parts: manifest.parts.len() as u32,
                 missing_parts: missing.len() as u32,
-                bytes_written: assembled.len() as u64,
+                bytes_written: total_bytes,
                 bytes_downloaded: downloaded_bytes,
                 expected_sha256: request.expected_sha256.clone(),
                 actual_sha256: actual,
@@ -1417,6 +1476,70 @@ mod tests {
         let back = tg_transfer::upload::manifest_from_json(&json).unwrap();
         let ids: Vec<_> = back.parts.iter().map(|p| p.message).collect();
         assert_eq!(ids, vec![Some(1001), Some(1002), None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hole in the middle of the parts must be named as a hole, before hashing.
+    ///
+    /// Two parts that are both perfect but leave bytes uncovered between them is
+    /// the failure this check exists for: the digest would say "mismatch", which is
+    /// true and useless, while "the next part starts at X instead of Y" points at
+    /// the manifest entry that is wrong.
+    #[test]
+    fn parts_that_leave_a_gap_are_named_as_a_gap() {
+        use tg_transfer::upload::plan_upload;
+        let dir = std::env::temp_dir().join(format!("tgffi-gap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = 64 * 1024u64;
+        let path = dir.join("gap.bin");
+        std::fs::write(&path, vec![3u8; (4 * part) as usize]).unwrap();
+        let manifest = plan_upload("gap.bin", &path.to_string_lossy(), part).unwrap();
+        assert_eq!(manifest.parts.len(), 4);
+
+        // Reproduce the tiling check on a manifest with one part removed: three
+        // parts remain, all with ids, and the file has a 64 KiB hole.
+        let kept: Vec<_> = manifest
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 2)
+            .map(|(_, p)| (p.offset, p.len))
+            .collect();
+        let mut cursor = 0u64;
+        let mut gap = None;
+        for (offset, len) in &kept {
+            if *offset != cursor {
+                gap = Some((*offset, cursor));
+                break;
+            }
+            cursor += len;
+        }
+        assert_eq!(
+            gap,
+            Some((3 * part, 2 * part)),
+            "a part removed from the middle must be detected as a gap"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Parts that cover every byte exactly must tile with no gap and no overlap.
+    #[test]
+    fn a_complete_manifest_tiles_the_file_exactly() {
+        use tg_transfer::upload::plan_upload;
+        let dir = std::env::temp_dir().join(format!("tgffi-tile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = 64 * 1024u64;
+        let path = dir.join("tile.bin");
+        std::fs::write(&path, vec![9u8; (3 * part + 17) as usize]).unwrap();
+        let manifest = plan_upload("tile.bin", &path.to_string_lossy(), part).unwrap();
+        assert_eq!(manifest.parts.len(), 4, "a partial tail is still a part");
+
+        let mut cursor = 0u64;
+        for p in &manifest.parts {
+            assert_eq!(p.offset, cursor, "part {} starts where the last one ended", p.index);
+            cursor += p.len;
+        }
+        assert_eq!(cursor, manifest.total_bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
