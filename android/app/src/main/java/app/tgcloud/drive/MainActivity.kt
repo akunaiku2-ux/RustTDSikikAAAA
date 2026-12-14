@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -190,6 +191,10 @@ fun HomeScreen(
         // parts of an encrypted file cannot be undone — this device holds the only
         // key — so the second press is the confirmation, not a dialog to dismiss.
         var armedDelete by remember { mutableStateOf<String?>(null) }
+        // The name being edited, and the draft. Null means no rename is open.
+        var renaming by remember { mutableStateOf<String?>(null) }
+        var renameDraft by remember { mutableStateOf("") }
+        var renameNote by remember { mutableStateOf<String?>(null) }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -529,6 +534,10 @@ fun HomeScreen(
             Text(text = note, style = MaterialTheme.typography.bodySmall)
         }
 
+        renameNote?.let { note ->
+            Text(text = note, style = MaterialTheme.typography.bodySmall)
+        }
+
         library.forEach { file ->
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(text = file.rowText(), style = MaterialTheme.typography.bodySmall)
@@ -559,6 +568,50 @@ fun HomeScreen(
                         else "Download ${file.name} and check the bytes"
                     )
                 }
+                // Rename, inline. Not a dialog: the keyboard is the only thing that
+                // should get focus, and a dialog would cover the row it is editing.
+                if (renaming == file.name) {
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        label = { Text("New name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        enabled = renameDraft.isNotBlank(),
+                        onClick = {
+                            val ok = DriveLibrary.rename(
+                                activity.applicationContext,
+                                from = file.name,
+                                to = renameDraft,
+                            )
+                            renameNote = if (ok) {
+                                "Renamed to ${renameDraft.trim()}."
+                            } else {
+                                "That name is blank or already taken."
+                            }
+                            renaming = null
+                            libraryVersion += 1
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save name")
+                    }
+                } else {
+                    Button(
+                        enabled = !fileBusy,
+                        onClick = {
+                            renaming = file.name
+                            renameDraft = file.name
+                            renameNote = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Rename ${file.name}")
+                    }
+                }
+
                 // Two taps, and the first one says what the second will do. A
                 // dialog would be the usual choice; a button that changes its own
                 // label cannot be dismissed by accident and needs no extra state

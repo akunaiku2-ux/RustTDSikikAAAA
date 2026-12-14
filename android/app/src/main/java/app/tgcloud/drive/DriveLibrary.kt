@@ -85,6 +85,30 @@ object DriveLibrary {
         write(context, list(context).filterNot { it.name == recorded.name } + recorded)
     }
 
+    /**
+     * Give a file a different display name.
+     *
+     * Safe without touching Telegram: the name is used when the parts are *sent*
+     * (`"name#00001"`) and never when they are read back, so a rename cannot break a
+     * fetch. The manifest inside the record keeps its original name, which is why a
+     * rename is a property of the library row and not of the stored data.
+     *
+     * Refused when the new name is blank or already taken: two rows with one name
+     * would make `find` ambiguous and a download could fetch the wrong file.
+     */
+    fun rename(context: Context, from: String, to: String): Boolean = synchronized(lock) {
+        val trimmed = to.trim()
+        if (trimmed.isEmpty()) return false
+        val files = read(context)
+        if (files.any { it.name == trimmed && it.name != from }) return false
+        if (files.none { it.name == from }) return false
+        write(
+            context,
+            files.map { if (it.name == from) it.copy(name = trimmed) else it },
+        )
+        true
+    }
+
     fun remove(context: Context, name: String) {
         write(context, list(context).filterNot { it.name == name })
     }
