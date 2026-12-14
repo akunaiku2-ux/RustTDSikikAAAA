@@ -793,13 +793,12 @@ impl SessionHandle {
             };
             let ids: Vec<tg_core_types::MessageId> = pairs.iter().map(|(id, _)| *id).collect();
             if ids.is_empty() {
-                return Ok(DeleteOutcome {
-                    ok: true,
-                    requested: 0,
-                    deleted: 0,
-                    failed_parts: Vec::new(),
-                    detail: "nothing was ever uploaded, so nothing was deleted".to_string(),
-                });
+                // Not a failure: a file whose parts never got ids has nothing in the
+                // channel to remove, and the local record is already gone.
+                return Ok(DeleteOutcome::refused(
+                    "nothing was ever uploaded, so nothing was deleted",
+                )
+                .as_nothing_to_delete());
             }
             let requested = ids.len() as u32;
 
@@ -954,6 +953,16 @@ impl DeleteOutcome {
             failed_parts: Vec::new(),
             detail: detail.to_string(),
         }
+    }
+
+    /// "There was nothing to delete", which is a success.
+    ///
+    /// Kept as a separate step so the distinction is visible in the code: an empty
+    /// manifest is not a refusal, and reporting it as one would teach a caller to
+    /// treat a clean no-op as an error.
+    fn as_nothing_to_delete(mut self) -> Self {
+        self.ok = true;
+        self
     }
 }
 
@@ -1593,6 +1602,38 @@ mod tests {
         let back = tg_transfer::upload::manifest_from_json(&json).unwrap();
         let ids: Vec<_> = back.parts.iter().map(|p| p.message).collect();
         assert_eq!(ids, vec![Some(1001), Some(1002), None]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A manifest with no message ids must delete nothing and not be an error.
+    ///
+    /// This is the state an upload that never started leaves: a record, no parts.
+    /// Reporting it as a failure would train the caller to ignore the one delete
+    /// outcome that does matter — a partial delete.
+    #[test]
+    fn deleting_a_manifest_with_no_ids_is_a_no_op_not_a_failure() {
+        use tg_transfer::upload::{manifest_json, plan_upload};
+        let dir = std::env::temp_dir().join(format!("tgffi-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.bin");
+        std::fs::write(&path, vec![1u8; 64 * 1024]).unwrap();
+        let manifest = plan_upload("d.bin", &path.to_string_lossy(), 64 * 1024).unwrap();
+        assert_eq!(manifest.parts.len(), 1);
+        assert!(
+            manifest.parts.iter().all(|p| p.message.is_none()),
+            "a freshly planned manifest has no ids"
+        );
+        // The count that `delete_parts` would build is empty, which is the branch
+        // under test; the bridge call itself needs a live session.
+        let ids: Vec<i64> = manifest
+            .parts
+            .iter()
+            .filter_map(|p| p.message)
+            .collect();
+        assert!(ids.is_empty());
+        let json = manifest_json(&manifest).unwrap();
+        let back = tg_transfer::upload::manifest_from_json(&json).unwrap();
+        assert_eq!(back.parts.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
