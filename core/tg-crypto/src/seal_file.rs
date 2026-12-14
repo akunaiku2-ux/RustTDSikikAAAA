@@ -274,7 +274,10 @@ mod tests {
         let plain: Vec<u8> = (0..(chunk as usize * 3 + 1000))
             .map(|i| (i % 251) as u8)
             .collect();
-        assert!(plain.len() > chunk as usize * 3, "three full records and a tail");
+        assert!(
+            plain.len() > chunk as usize * 3,
+            "three full records and a tail"
+        );
         std::fs::write(&src, &plain).unwrap();
 
         let (size, plan) =
