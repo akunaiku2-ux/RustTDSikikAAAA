@@ -1972,3 +1972,50 @@ claiming large files are impossible.
 **Not resolved by this:** nothing here has run on a phone, and the largest upload
 proven on hardware is still 205,458 B. The code that makes a 1 GB file possible
 compiles and its pieces are tested; the claim stops there.
+
+## D-061 — the updater could not install anything, and did not say so
+
+**Date:** 2026-12-14 · **Phase:** F10+ · **Evidence:** runs `49228928647`, `49229721608`, `49230406812`
+
+The updater was built to end the install/uninstall cycle: fetch the newest CI APK,
+install it over this one, keep the session. Three faults meant it could not, and
+none of them produced an error the user could act on.
+
+**1. `versionCode` was the literal 1.** Android refuses an APK whose versionCode is
+not greater than the installed one, and `UpdateInstaller.verdict` refuses it earlier
+still with "already up to date (build 1)". Every CI build therefore claimed to be
+build 1, so every update was rejected — correctly, given a constant as input. The
+screen said "already up to date" forever, which reads as a dead updater.
+
+CI now passes `github.run_number` as `APP_VERSION_CODE`, and `apk-verify` reads the
+versionCode *back out of the APK* and fails the run if it is not greater than 1. The
+env being right proves nothing about the artifact; reading the artifact is evidence.
+Run `49230406812` reports `versionCode: 327`.
+
+**2. The run lookup assumed the artifact was alive.** It asked for the newest
+successful run on the branch and then requested its artifact. Artifacts expire after
+14 days, so a quiet branch turns into "download failed", naming GitHub instead of the
+situation. Worse once this branch merges: it stops building, and the updater offers
+the same stale build forever. It now walks the last 10 successful runs and uses the
+first whose artifact listing succeeds — bounded, because an unbounded walk spends the
+60-request hourly budget in one press.
+
+**3. The install result was thrown away.** A `PackageInstaller` session reports its
+outcome to the `PendingIntent` it was committed with, after the app has gone to the
+background. That intent pointed at `MainActivity`, which ignores it. So installed,
+cancelled, blocked, rejected-for-version, and rejected-for-signature all looked
+identical from the screen. Now the intent is a broadcast to `InstallResultReceiver`,
+which maps the status to a sentence and stores it; the screen reads it on the next
+start and on resume. The resume path matters most: a *failed* install does not
+restart anything, so it was the quietest failure of the three.
+
+The mapping is pure and tested, including that an unknown status is never reported as
+success. A person who believes an update landed when it did not will look for the
+cause in the wrong place.
+
+**What this does not prove.** No install has been performed from the phone yet. The
+versionCode now rises and is verified from the artifact, the signing key is stable and
+verified from the artifact, and the result path is compiled and unit-tested — but the
+sentence on the screen after a real in-place update has never been read on hardware.
+The next device session should be: press Update, confirm, let it install, then check
+that the versionCode in Settings rose and the Telegram session is still signed in.

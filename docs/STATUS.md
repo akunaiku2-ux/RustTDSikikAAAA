@@ -37,14 +37,14 @@ targetSdk 37.
 | Refuse an oversized file before allocating | `FileSizeLimitTest` |
 | Resume without re-hashing the whole file | `source_shape_still_matches` test |
 | Per-file channel target (`access_hash` stored) | `FileTargetTest` |
-| Install a new build from inside the app | `UpdateInstaller`, `UpdateVerdictTest` |
+| Install a new build from inside the app | `UpdateInstaller`, `InstallResultReceiver`, `UpdateVerdictTest`, `InstallStatusTextTest` |
 
 ### Not yet
 
 | Gap | Why it matters |
 |---|---|
 | **No phone has run the multi-part round trip.** | The single-part round trip is device-proven; the multi-part one is compiled and tested only. |
-| **The updater has never installed a build.** | Two claims need observing: the download, and the install keeping the session. |
+| **The updater has never installed a build.** | Three claims need observing: the download, the install keeping the session, and the sentence the app shows afterwards. Three faults that made an install impossible are fixed (D-061): `versionCode` was the literal 1, so every build was "build 1" and every update was refused as already up to date; the run lookup assumed a 14-day-old artifact still existed; and the installer's result was delivered to an intent nothing read. CI now reads the versionCode back out of the APK (`49230406812` → 327). |
 | **A delete has never removed a real message.** | Batching at 100 ids is tested; the live call is not. |
 | A second Telegram account. | Only the account id of one login has ever been adopted. |
 | Argon2id KAT. | The passphrase path has no known-answer test. |
