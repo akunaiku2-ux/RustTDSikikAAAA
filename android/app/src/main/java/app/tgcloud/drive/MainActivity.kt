@@ -229,9 +229,15 @@ fun HomeScreen(
 
     // The activity outlives recompositions; hand it a way to push an install
     // result into this state without the activity knowing about Compose.
-    androidx.compose.runtime.DisposableEffect(activity) {
-        activity.installResult = { sentence -> updateText = sentence }
-        onDispose { activity.installResult = null }
+    //
+    // `activity` here is a Context — LocalContext.current is the host, typed as
+    // its supertype — so the hook lives on MainActivity and needs the cast. A
+    // null cast (a preview, a different host) simply leaves the callback unset,
+    // which costs the resume path and keeps the next-start path.
+    val host = activity as? MainActivity
+    androidx.compose.runtime.DisposableEffect(host) {
+        host?.installResult = { sentence: String -> updateText = sentence }
+        onDispose { host?.installResult = null }
     }
 
     LaunchedEffect(Unit) {
