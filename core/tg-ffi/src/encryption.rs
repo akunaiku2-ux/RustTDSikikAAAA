@@ -78,7 +78,7 @@ impl SealedInfo {
             plaintext_bytes: sealed.header.plaintext_size,
             chunk_size: sealed.header.chunk_size,
             records: record_count(&sealed.header),
-            header_hash: header_hash_hex(&header_bytes),
+            header_hash: header_hash_hex(header_bytes),
             slot_kinds: sealed
                 .header
                 .slots
@@ -141,6 +141,70 @@ pub struct RangeResult {
     /// Ciphertext window that had to be read (for a progress report).
     pub cipher_offset: u64,
     pub cipher_len: u64,
+}
+
+/// Seal a file **without ever holding it in memory**.
+///
+/// Two passes: hash, then emit header and records a chunk at a time. The peak is one
+/// chunk, not one file, which is what makes 1 GB possible on a device that will never
+/// have 2 GB of heap.
+///
+/// Why this exists beside [`encrypt_file`]: that one reads the whole plaintext into a
+/// `Vec` and then builds a second buffer the same size, so the real ceiling was
+/// Android's heap rather than anything this crate chose. The 64 MiB limit in the app
+/// is a consequence of that, not of the format.
+#[uniffi::export]
+pub fn encrypt_file_streaming(
+    plaintext_path: String,
+    out_path: String,
+    keys: Vec<KeyInput>,
+    options: SealOptions,
+) -> Result<SealedInfo, BridgeError> {
+    let material = to_material(&keys)?;
+    let chunk_size = if options.chunk_size == 0 {
+        None
+    } else {
+        Some(options.chunk_size)
+    };
+    let (plaintext_bytes, _plan) = tg_crypto::seal_file::seal_file(
+        std::path::Path::new(&plaintext_path),
+        std::path::Path::new(&out_path),
+        &options.name,
+        options.mime.as_deref(),
+        chunk_size,
+        &material,
+    )
+    .map_err(|e| invalid(format!("seal failed: {e}")))?;
+
+    // Report what a caller needs to verify the result, read back from the file that
+    // was actually written rather than echoed from the plan: a report built from the
+    // plan would be true even if the write had gone wrong.
+    let facts = tg_crypto::decrypt_file::sealed_file_info(&out_path)
+        .map_err(|e| invalid(format!("the sealed file could not be re-read: {e}")))?;
+    let mut file = std::fs::File::open(&out_path)
+        .map_err(|e| invalid(format!("cannot reopen the sealed file: {e}")))?;
+    let opened = tg_crypto::read_header(&mut file)
+        .map_err(|e| invalid(format!("cannot read the sealed header: {e}")))?;
+    // `raw` is the header exactly as stored. Re-encoding would hash a re-serialisation
+    // and could disagree with what a reader sees, which for a value used to pin
+    // recovery bundles is the difference between a check and a formality.
+    let header_bytes = &opened.raw;
+    Ok(SealedInfo {
+        total_bytes: facts.sealed_bytes,
+        plaintext_bytes,
+        chunk_size: opened.header.chunk_size,
+        records: facts.records,
+        header_hash: header_hash_hex(header_bytes),
+        slot_kinds: opened
+            .header
+            .slots
+            .iter()
+            .map(|slot| match slot.kind {
+                SlotKind::Vault => "vault".to_string(),
+                SlotKind::Passphrase => "passphrase".to_string(),
+            })
+            .collect(),
+    })
 }
 
 /// Seal `plaintext` into `out_path`, returning non-secret facts.
@@ -520,6 +584,62 @@ mod tests_support {
 
 #[cfg(test)]
 mod tests {
+
+    /// The streaming sealer must produce a file the in-memory reader opens, and the
+    /// facts it reports must describe the file that was written.
+    ///
+    /// This is the bridge-level claim: a caller can seal 1 GB without 1 GB of memory
+    /// and still get a `SealedInfo` it can act on.
+    #[test]
+    fn encrypt_file_streaming_round_trips_a_file_larger_than_one_chunk() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("tgffi-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.bin");
+        let out = dir.join("out.tgce");
+        // Larger than one record, so the record loop runs more than once.
+        let plain: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::File::create(&src)
+            .unwrap()
+            .write_all(&plain)
+            .unwrap();
+
+        let keys = vec![KeyInput::Vault {
+            key: vec![0x11u8; 32],
+        }];
+        let info = encrypt_file_streaming(
+            src.to_string_lossy().to_string(),
+            out.to_string_lossy().to_string(),
+            keys.clone(),
+            SealOptions {
+                name: "streamed.bin".into(),
+                mime: None,
+                chunk_size: 65_536,
+            },
+        )
+        .expect("streaming seal");
+
+        assert_eq!(info.plaintext_bytes, plain.len() as u64);
+        assert!(info.records >= 3, "200,000 bytes at 64 KiB is four records");
+        assert!(info.total_bytes > plain.len() as u64, "records add tags");
+        assert_eq!(info.slot_kinds, vec!["vault".to_string()]);
+        assert_eq!(info.header_hash.len(), 64);
+
+        // Read it back through the independent decrypt path and compare bytes: a
+        // sealer that only reports plausible numbers about its own output proves
+        // nothing unless a reader agrees.
+        let back = dir.join("back.bin");
+        let written = decrypt_file_to_path(
+            out.to_string_lossy().to_string(),
+            back.to_string_lossy().to_string(),
+            keys,
+            String::new(),
+        )
+        .expect("decrypt");
+        assert_eq!(written, plain.len() as u64);
+        assert_eq!(std::fs::read(&back).unwrap(), plain);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use super::tests_support::{opts, TempDir};
     use super::*;
 
