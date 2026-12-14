@@ -78,7 +78,7 @@ impl SealedInfo {
             plaintext_bytes: sealed.header.plaintext_size,
             chunk_size: sealed.header.chunk_size,
             records: record_count(&sealed.header),
-            header_hash: header_hash_hex(header_bytes),
+            header_hash: header_hash_hex(&header_bytes),
             slot_kinds: sealed
                 .header
                 .slots
