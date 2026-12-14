@@ -779,14 +779,19 @@ impl SessionHandle {
     pub fn delete_parts(&self, request: DeleteRequest) -> Result<DeleteOutcome, BridgeError> {
         self.with_live(|live| {
             let manifest = upload::manifest_from_json(&request.manifest_json)?;
-            let mut ids: Vec<tg_core_types::MessageId> = Vec::new();
-            let mut part_of: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
+            // Paired from the start: the index is what a failure has to name, and
+            // recovering it from a message id later means trusting that no two parts
+            // share one.
+            let mut pairs: Vec<(tg_core_types::MessageId, u32)> = Vec::new();
             for part in &manifest.parts {
                 if let Some(message) = part.message {
-                    ids.push(tg_core_types::MessageId(message));
-                    part_of.insert(message, part.index);
+                    pairs.push((tg_core_types::MessageId(message), part.index));
                 }
             }
+            let failed_parts = |pairs: &[(tg_core_types::MessageId, u32)]| -> Vec<u32> {
+                pairs.iter().map(|(_, index)| *index).collect()
+            };
+            let ids: Vec<tg_core_types::MessageId> = pairs.iter().map(|(id, _)| *id).collect();
             if ids.is_empty() {
                 return Ok(DeleteOutcome {
                     ok: true,
@@ -818,7 +823,7 @@ impl SessionHandle {
                         } else {
                             // Telegram does not say which ids it skipped, so the
                             // honest answer is "this many, and we cannot name them".
-                            ids.iter().map(|m| part_of[m]).collect()
+                            failed_parts(&pairs)
                         },
                         detail: if ok {
                             format!("{deleted} part(s) deleted from the channel")
@@ -833,7 +838,7 @@ impl SessionHandle {
                     ok: false,
                     requested,
                     deleted: 0,
-                    failed_parts: ids.iter().map(|m| part_of[m]).collect(),
+                    failed_parts: failed_parts(&pairs),
                     detail: format!("the delete was refused: {}", e.message),
                 }),
             }
