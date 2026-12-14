@@ -20,10 +20,16 @@ data class DriveFile(
     val uploadedParts: Int,
     val totalParts: Int,
     val channelId: Long,
+    /** Half of Telegram's address for the channel holding these parts. */
+    val accessHash: Long,
     /** When this upload was first recorded, for a stable order. */
     val recordedAtMillis: Long,
 ) {
     val isComplete: Boolean get() = uploadedParts >= totalParts && totalParts > 0
+
+    /** Where this file's parts live, independent of what is selected now. */
+    fun target(): app.tgcloud.drive.bridge.ffi.UploadTarget =
+        app.tgcloud.drive.bridge.ffi.UploadTarget(channelId = channelId, accessHash = accessHash)
 
     /** One line for a list row: what it is, and whether it can be fetched back. */
     fun rowText(): String =

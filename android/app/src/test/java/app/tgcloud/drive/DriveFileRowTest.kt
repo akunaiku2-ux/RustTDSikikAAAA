@@ -21,6 +21,7 @@ class DriveFileRowTest {
         uploadedParts = uploaded,
         totalParts = total,
         channelId = 7,
+        accessHash = 99,
         recordedAtMillis = 1,
     )
 

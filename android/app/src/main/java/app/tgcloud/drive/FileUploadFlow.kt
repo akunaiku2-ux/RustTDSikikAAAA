@@ -193,6 +193,7 @@ object FileUploadFlow {
                         uploadedParts = progress.uploadedParts.toInt(),
                         totalParts = progress.totalParts.toInt(),
                         channelId = target.channelId,
+                        accessHash = target.accessHash,
                     ),
                 )
                 onProgress(
@@ -265,6 +266,7 @@ object FileUploadFlow {
                         uploadedParts = parts,
                         totalParts = parts,
                         channelId = target.channelId,
+                        accessHash = target.accessHash,
                     ),
                 )
             }
@@ -325,8 +327,9 @@ object FileUploadFlow {
             ?: return DownloadResult(false, "Keystore key unavailable — cannot unseal")
         val handle = CoreBridge.sessionHandle()
             ?: return DownloadResult(false, "No open session — sign in first")
-        val target = CoreBridge.uploadTarget
-            ?: return DownloadResult(false, "No channel chosen — pick one first")
+        // The file's own channel, not the current selection: a file uploaded to A
+        // must be fetched from A even after the user moves on to B.
+        val target = entry.target()
 
         return try {
             onProgress("Reassembling ${entry.totalParts} part(s)…")

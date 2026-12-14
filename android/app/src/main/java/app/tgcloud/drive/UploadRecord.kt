@@ -20,6 +20,15 @@ data class UploadRecord(
     val uploadedParts: Int,
     val totalParts: Int,
     val channelId: Long,
+    /**
+     * The channel's access hash, which is half of Telegram's address for it.
+     *
+     * Stored per file rather than read from the current selection, because a
+     * download must go to the channel the file is *in*. A person who uploads to
+     * channel A, switches to B, then downloads the file from A would otherwise be
+     * told the file is missing — with no way to tell that apart from a real loss.
+     */
+    val accessHash: Long,
 ) {
     /** One line for a screen: what is stored, and how far it got. */
     fun describe(): String =

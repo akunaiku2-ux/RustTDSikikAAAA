@@ -24,6 +24,7 @@ class DriveLibraryNameTest {
         uploadedParts = 1,
         totalParts = 1,
         channelId = 7,
+        accessHash = 99,
         recordedAtMillis = 0,
     )
 

@@ -79,6 +79,7 @@ object DriveLibrary {
             uploadedParts = entry.uploadedParts,
             totalParts = entry.totalParts,
             channelId = entry.channelId,
+            accessHash = entry.accessHash,
             recordedAtMillis = System.currentTimeMillis(),
         )
         write(context, list(context).filterNot { it.name == recorded.name } + recorded)
@@ -117,6 +118,7 @@ object DriveLibrary {
                     uploadedParts = o.optInt("uploadedParts"),
                     totalParts = o.optInt("totalParts"),
                     channelId = o.optLong("channelId"),
+                    accessHash = o.optLong("accessHash"),
                     recordedAtMillis = o.optLong("recordedAt"),
                 )
             }
@@ -152,6 +154,7 @@ object DriveLibrary {
                         put("uploadedParts", f.uploadedParts)
                         put("totalParts", f.totalParts)
                         put("channelId", f.channelId)
+                        put("accessHash", f.accessHash)
                         put("recordedAt", f.recordedAtMillis)
                     }
                 )

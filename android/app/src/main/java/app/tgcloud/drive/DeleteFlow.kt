@@ -67,11 +67,12 @@ object DeleteFlow {
         file: DriveFile,
         onProgress: (String) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
-        val target = CoreBridge.uploadTarget
+        // The file's own channel, not the current selection.
+        val target = file.target()
         // The record is deleted even if there is no session: the alternative is a
         // row that can never be deleted because the session expired.
         val handle = CoreBridge.sessionHandle()
-        if (handle == null || target == null) {
+        if (handle == null) {
             DriveLibrary.remove(context, file.name)
             return@withContext Result(
                 removedFromList = true,

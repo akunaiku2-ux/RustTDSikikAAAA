@@ -21,6 +21,7 @@ class UploadRecordTextTest {
         uploadedParts = uploaded,
         totalParts = total,
         channelId = 1234,
+        accessHash = 5678,
     )
 
     @Test
