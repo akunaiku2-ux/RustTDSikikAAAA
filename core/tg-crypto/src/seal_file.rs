@@ -36,8 +36,8 @@ use crate::container::{encrypt_record, header_hash, AadMode};
 use crate::kdf::xor_keystream;
 use crate::slots::WrappedSlot;
 use crate::{
-    base64_encode, CoreError, CoreResult, Key32, NameProtection, ObjectHeader, DEFAULT_CHUNK_SIZE,
-    FORMAT_MAGIC, FORMAT_VERSION, NONCE_PREFIX_LEN, TAG_LEN,
+    base64_encode, CoreError, CoreResult, Key32, NameProtection, ObjectHeader,
+    DEFAULT_CHUNK_SIZE, FORMAT_MAGIC, FORMAT_VERSION, NONCE_PREFIX_LEN,
 };
 
 /// How many plaintext bytes are read at a time while hashing.
@@ -146,7 +146,7 @@ pub fn seal_file_with_plan(source: &Path, out_path: &Path, plan: &SealPlan) -> C
             .map_err(|e| CoreError::InvalidArgument(format!("cannot create output: {e}")))?,
     );
 
-    let mut result = (|| -> CoreResult<u64> {
+    let result = (|| -> CoreResult<u64> {
         out.write_all(&(header_bytes.len() as u32).to_le_bytes())
             .map_err(io_err)?;
         out.write_all(&header_bytes).map_err(io_err)?;
