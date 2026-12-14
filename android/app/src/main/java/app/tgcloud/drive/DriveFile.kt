@@ -68,4 +68,3 @@ internal fun humanBytes(bytes: Long): String {
 /** The same rounding the label uses, so promotion and display cannot disagree. */
 private fun roundsTo(value: Double): Double =
     if (value >= 100) "%.0f".format(value).toDouble() else "%.1f".format(value).toDouble()
-}
