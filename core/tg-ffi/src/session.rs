@@ -798,7 +798,7 @@ impl SessionHandle {
                 return Ok(DeleteOutcome::refused(
                     "nothing was ever uploaded, so nothing was deleted",
                 )
-                .as_nothing_to_delete());
+                .mark_nothing_to_delete());
             }
             let requested = ids.len() as u32;
 
@@ -957,10 +957,11 @@ impl DeleteOutcome {
 
     /// "There was nothing to delete", which is a success.
     ///
-    /// Kept as a separate step so the distinction is visible in the code: an empty
+    /// A separate step so the distinction is visible at the call site: an empty
     /// manifest is not a refusal, and reporting it as one would teach a caller to
-    /// treat a clean no-op as an error.
-    fn as_nothing_to_delete(mut self) -> Self {
+    /// treat a clean no-op as an error. Named `mark_` rather than `as_` because it
+    /// consumes and rewrites — `as_` promises a borrowed re-interpretation.
+    fn mark_nothing_to_delete(mut self) -> Self {
         self.ok = true;
         self
     }
