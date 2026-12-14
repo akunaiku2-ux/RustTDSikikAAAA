@@ -1625,11 +1625,7 @@ mod tests {
         );
         // The count that `delete_parts` would build is empty, which is the branch
         // under test; the bridge call itself needs a live session.
-        let ids: Vec<i64> = manifest
-            .parts
-            .iter()
-            .filter_map(|p| p.message)
-            .collect();
+        let ids: Vec<i64> = manifest.parts.iter().filter_map(|p| p.message).collect();
         assert!(ids.is_empty());
         let json = manifest_json(&manifest).unwrap();
         let back = tg_transfer::upload::manifest_from_json(&json).unwrap();
