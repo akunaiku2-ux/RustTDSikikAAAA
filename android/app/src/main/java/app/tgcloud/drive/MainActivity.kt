@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -181,7 +182,19 @@ fun HomeScreen(
         var updateText by remember { mutableStateOf("") }
         var fileBusy by remember { mutableStateOf(false) }
         var fileLines by remember { mutableStateOf<List<String>>(emptyList()) }
-        var storedEntry by remember { mutableStateOf<UploadManifestStore.Entry?>(null) }
+        var library by remember { mutableStateOf<List<DriveFile>>(emptyList()) }
+        var libraryNote by remember { mutableStateOf<String?>(null) }
+        // Bumped after an upload finishes so the list is re-read from disk; the
+        // library is the source of truth, not this composable's memory of it.
+        var libraryVersion by remember { mutableStateOf(0) }
+        // Name of the file whose delete button has been pressed once. Deleting the
+        // parts of an encrypted file cannot be undone — this device holds the only
+        // key — so the second press is the confirmation, not a dialog to dismiss.
+        var armedDelete by remember { mutableStateOf<String?>(null) }
+        // The name being edited, and the draft. Null means no rename is open.
+        var renaming by remember { mutableStateOf<String?>(null) }
+        var renameDraft by remember { mutableStateOf("") }
+        var renameNote by remember { mutableStateOf<String?>(null) }
     var lastCrash by remember { mutableStateOf<String?>(null) }
     var accountIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var accountsBusy by remember { mutableStateOf(false) }
@@ -196,9 +209,13 @@ fun HomeScreen(
         probed = true
         lastCrash = CrashLog.readOrNull(activity)
         accountIds = CoreBridge.storedAccountIds()
-        // Read on every start, not only after an upload: a file uploaded in a
-        // previous session is exactly the case this exists for.
-        storedEntry = UploadManifestStore.load(activity)
+    }
+
+    // Read on every start and after every upload: a file uploaded in a previous
+    // session, possibly before an in-place update, is exactly the case this is for.
+    LaunchedEffect(libraryVersion) {
+        library = DriveLibrary.list(activity)
+        libraryNote = DriveLibrary.damageNote()
     }
 
     Column(
@@ -476,11 +493,11 @@ fun HomeScreen(
                         plaintext = bytes,
                         onProgress = { line -> fileLines = listOf(line) },
                     )
-                    storedEntry = UploadManifestStore.load(context) ?: storedEntry
                     run.lines().joinToString("\n")
                 }
                 fileLines = report.split("\n").filter { it.isNotBlank() }
                 fileBusy = false
+                libraryVersion += 1
             }
         }
 
@@ -496,34 +513,138 @@ fun HomeScreen(
             Text(text = line, style = MaterialTheme.typography.bodySmall)
         }
 
-        // What the last upload left behind. Shown because a file whose bytes are on
-        // Telegram but whose manifest is gone cannot be fetched back, and the user
-        // should be able to see that state rather than discover it later.
-        val entry = storedEntry
-        if (entry != null) {
-            Text(text = "Stored: ${entry.describe()}", style = MaterialTheme.typography.bodySmall)
-            Button(
-                enabled = !fileBusy,
-                onClick = {
-                    fileBusy = true
-                    scope.launch {
-                        val out = File(
-                            activity.getExternalFilesDir(null) ?: activity.filesDir,
-                            entry.name,
-                        )
-                        val result = FileUploadFlow.download(
-                            context = activity.applicationContext,
-                            entry = entry,
-                            plaintextOut = out,
-                            onProgress = { line -> fileLines = listOf(line) },
-                        ).let { r -> if (r.ok) r.message else "Not verified: ${r.message}" }
-                        fileLines = listOf(result)
-                        fileBusy = false
+        // The drive itself: every file this device has uploaded, with its bytes
+        // still on Telegram. Each row can be fetched back and checked.
+        //
+        // A row appears here only because its manifest was written before the first
+        // part went up, so there is no state where this list promises a file that
+        // cannot be fetched. A half-uploaded file stays in the list on purpose: it
+        // is the one that needs resuming.
+        if (library.isEmpty() && libraryNote == null) {
+            Text(
+                text = "No files yet. Anything uploaded here stays in the list, " +
+                    "including after a restart or an update.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
+        libraryNote?.let { note ->
+            // Shown instead of "no files", because a library that cannot be read is
+            // not an empty library and saying so would invite a re-upload over it.
+            Text(text = note, style = MaterialTheme.typography.bodySmall)
+        }
+
+        renameNote?.let { note ->
+            Text(text = note, style = MaterialTheme.typography.bodySmall)
+        }
+
+        library.forEach { file ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(text = file.rowText(), style = MaterialTheme.typography.bodySmall)
+                Button(
+                    enabled = !fileBusy,
+                    onClick = {
+                        fileBusy = true
+                        fileLines = listOf("Fetching ${file.name}…")
+                        scope.launch {
+                            val out = File(
+                                activity.getExternalFilesDir(null) ?: activity.filesDir,
+                                DriveLibrary.downloadName(file),
+                            )
+                            val result = FileUploadFlow.download(
+                                context = activity.applicationContext,
+                                entry = file,
+                                plaintextOut = out,
+                                onProgress = { line -> fileLines = listOf(line) },
+                            ).let { r -> if (r.ok) r.message else "Not verified: ${r.message}" }
+                            fileLines = listOf(result)
+                            fileBusy = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (fileBusy) "Working…"
+                        else "Download ${file.name} and check the bytes"
+                    )
+                }
+                // Rename, inline. Not a dialog: the keyboard is the only thing that
+                // should get focus, and a dialog would cover the row it is editing.
+                if (renaming == file.name) {
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        label = { Text("New name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        enabled = renameDraft.isNotBlank(),
+                        onClick = {
+                            val ok = DriveLibrary.rename(
+                                activity.applicationContext,
+                                from = file.name,
+                                to = renameDraft,
+                            )
+                            renameNote = if (ok) {
+                                "Renamed to ${renameDraft.trim()}."
+                            } else {
+                                "That name is blank or already taken."
+                            }
+                            renaming = null
+                            libraryVersion += 1
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save name")
                     }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (fileBusy) "Working…" else "Download it back and check the bytes")
+                } else {
+                    Button(
+                        enabled = !fileBusy,
+                        onClick = {
+                            renaming = file.name
+                            renameDraft = file.name
+                            renameNote = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Rename ${file.name}")
+                    }
+                }
+
+                // Two taps, and the first one says what the second will do. A
+                // dialog would be the usual choice; a button that changes its own
+                // label cannot be dismissed by accident and needs no extra state
+                // to lose across a recomposition.
+                val armed = armedDelete == file.name
+                Button(
+                    enabled = !fileBusy,
+                    onClick = {
+                        if (!armed) {
+                            armedDelete = file.name
+                        } else {
+                            armedDelete = null
+                            fileBusy = true
+                            fileLines = listOf("Deleting ${file.name}…")
+                            scope.launch {
+                                val result = DeleteFlow.run(
+                                    context = activity.applicationContext,
+                                    file = file,
+                                    onProgress = { line -> fileLines = listOf(line) },
+                                )
+                                fileLines = result.lines()
+                                fileBusy = false
+                                libraryVersion += 1
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (armed) "Tap again to delete ${file.name} — this cannot be undone"
+                        else "Delete ${file.name}"
+                    )
+                }
             }
         }
 

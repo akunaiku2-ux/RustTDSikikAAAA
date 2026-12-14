@@ -54,6 +54,20 @@ same file and it must continue from N, not from zero.
 
 ---
 
+## 2b. A second file does not replace the first
+
+The single-manifest version passed the round trip and was still not a drive: the
+second upload overwrote the first, and a file whose index is gone cannot be fetched
+even though its parts are all in the channel.
+
+1. Upload a **second, different** file.
+2. Both must be in the list, each with its own size and part count.
+3. Download the **first** one. It must still verify — its parts are still in the
+   channel, and its record survived the second upload.
+
+If the first disappears from the list, the library is still single-slot and nothing
+below matters, because deletion and multi-channel paths depend on it.
+
 ## 3. The file must come back out
 
 Without this, section 2 proves an upload, not a drive.
@@ -85,6 +99,33 @@ a kill would strand its bytes. Report that; do not treat it as cosmetic.
 
 ---
 
+## 4b. Deleting removes both halves
+
+Deleting the parts of an encrypted file cannot be undone: this device holds the only
+key and the channel copies are the only backup.
+
+1. Tap **Delete …** once. The button must change to
+   *"Tap again to delete … this cannot be undone"*. Nothing is deleted yet.
+2. Tap again. **Expected:** a line reading *Deleted …: N message(s) removed from the
+   channel.*
+3. The row must be gone from the list.
+4. In Telegram, open the channel: those messages must be gone.
+
+If the line says *"Removed … from the list"* without the message count, the delete
+failed after the record was removed. That is the safe failure — the messages are
+still there and can be removed by hand — and the line must say how many remain. A
+half-success reported as a clean one is the bug to look for.
+
+## 4c. Two channels, one device
+
+1. Upload a file while channel **A** is selected.
+2. Switch to channel **B** and upload another.
+3. Download the file from **A**.
+
+**Expected:** it verifies. The download must go to A because that is where the parts
+are, not to the channel selected now. If it reports the file missing while the
+channel clearly still holds the messages, the record lost its `access_hash`.
+
 ## 5. The updater, finally observed
 
 This has never been seen working on a phone. Two separate claims need two separate
@@ -113,6 +154,9 @@ the failure this phase exists to end.
 - That the updater installs. It has never been observed doing so.
 - That the manifest survives a real process kill. It is written on every batch and
   read on every start, and that is a design, not a measurement.
+- That a deletion removes every message. `delete_messages` is capped at 100 ids per
+  call and a streamed file can exceed that; the batching is tested, the live call is
+  not.
 - Anything about a second account — there is still only one.
 
 Each of those becomes a fact only when the phone says so.

@@ -135,21 +135,22 @@ object FileUploadFlow {
             val sealedSha = sha256(sealed)
             Log.i(TAG, "sealed $safeName: ${plaintext.size} B -> $sealedBytes B")
 
-            // 2. Plan — or resume, if a manifest for this exact file survived.
-            val stored = UploadManifestStore.load(context)
-            val resuming = stored != null &&
-                stored.name == safeName &&
-                stored.totalBytes == sealedBytes &&
-                stored.wholeSha256.equals(sealedSha, ignoreCase = true) &&
-                File(stored.sealedPath).exists() &&
-                stored.channelId == target.channelId
-            var manifestJson = if (resuming) {
-                onProgress("Resuming at ${stored!!.uploadedParts} of ${stored.totalParts} parts…")
-                stored!!.manifestJson
+            // 2. Plan — or resume, if the library already holds this exact file.
+            //
+            // The test is name + size + digest, not the name alone: "photo.jpg" that
+            // was re-taken is a different file, and resuming it against the old
+            // manifest would attach new bytes to old part boundaries.
+            val stored = DriveLibrary.find(context, safeName)?.takeIf {
+                it.totalBytes == sealedBytes &&
+                    it.wholeSha256.equals(sealedSha, ignoreCase = true) &&
+                    it.channelId == target.channelId
+            }
+            var manifestJson = if (stored != null) {
+                onProgress("Resuming at ${stored.uploadedParts} of ${stored.totalParts} part(s)…")
+                stored.manifestJson
             } else {
                 ""
             }
-            if (!resuming) UploadManifestStore.clear(context)
 
             // 3-4. Upload in batches, persisting after each.
             var progress = handle.uploadFile(
@@ -179,17 +180,20 @@ object FileUploadFlow {
                         expectedSha256 = sealedSha,
                     )
                 )
-                UploadManifestStore.save(
+                // Saved after every batch. This is the whole point of batching: a
+                // kill costs one batch, and the next attempt resumes from the ids
+                // recorded here instead of re-sending them.
+                DriveLibrary.record(
                     context,
-                    UploadManifestStore.Entry(
+                    UploadRecord(
                         manifestJson = manifestJson,
                         name = safeName,
                         totalBytes = sealedBytes,
                         wholeSha256 = sealedSha,
                         uploadedParts = progress.uploadedParts.toInt(),
                         totalParts = progress.totalParts.toInt(),
-                        sealedPath = sealedPath,
                         channelId = target.channelId,
+                        accessHash = target.accessHash,
                     ),
                 )
                 onProgress(
@@ -247,9 +251,24 @@ object FileUploadFlow {
                 )
             )
             if (verified.ok) {
-                // Only now is the manifest safe to forget: the index has been
-                // proven correct, and the parts are what it says they are.
-                UploadManifestStore.clear(context)
+                // The index has now been proven correct end to end, so the row is
+                // rewritten with the final manifest and every part marked. It is
+                // not deleted: this is the drive's record of a stored file, and
+                // deleting it would make the file unreadable the moment the
+                // upload succeeded — the exact failure the manifest exists for.
+                DriveLibrary.record(
+                    context,
+                    UploadRecord(
+                        manifestJson = manifestJson,
+                        name = safeName,
+                        totalBytes = sealedBytes,
+                        wholeSha256 = sealedSha,
+                        uploadedParts = parts,
+                        totalParts = parts,
+                        channelId = target.channelId,
+                        accessHash = target.accessHash,
+                    ),
+                )
             }
             return Report(
                 ok = verified.ok,
@@ -280,8 +299,8 @@ object FileUploadFlow {
     /**
      * Fetch a stored file back out and prove the bytes are the original ones.
      *
-     * [entry] is the manifest the upload left behind. Two checks, because one is
-     * not enough: every part must open, and the *whole* reassembly must match the
+     * [entry] is the library record the upload left behind. Two checks, because one
+     * is not enough: every part must open, and the *whole* reassembly must match the
      * digest recorded when the file was sealed. A part can be readable and still be
      * the wrong part; only the whole-file digest catches that.
      *
@@ -291,7 +310,7 @@ object FileUploadFlow {
      */
     suspend fun download(
         context: Context,
-        entry: UploadManifestStore.Entry,
+        entry: DriveFile,
         plaintextOut: File? = null,
         onProgress: (String) -> Unit = {},
     ): DownloadResult = withContext(Dispatchers.IO) {
@@ -300,7 +319,7 @@ object FileUploadFlow {
 
     private suspend fun downloadOnIo(
         context: Context,
-        entry: UploadManifestStore.Entry,
+        entry: DriveFile,
         plaintextOut: File?,
         onProgress: (String) -> Unit,
     ): DownloadResult {
@@ -308,8 +327,9 @@ object FileUploadFlow {
             ?: return DownloadResult(false, "Keystore key unavailable — cannot unseal")
         val handle = CoreBridge.sessionHandle()
             ?: return DownloadResult(false, "No open session — sign in first")
-        val target = CoreBridge.uploadTarget
-            ?: return DownloadResult(false, "No channel chosen — pick one first")
+        // The file's own channel, not the current selection: a file uploaded to A
+        // must be fetched from A even after the user moves on to B.
+        val target = entry.target()
 
         return try {
             onProgress("Reassembling ${entry.totalParts} part(s)…")

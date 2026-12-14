@@ -11,17 +11,17 @@ import org.junit.Test
  * same, because an incomplete upload is a file whose bytes are on Telegram with no
  * way to know whether all of them arrived.
  */
-class ManifestEntryTextTest {
+class UploadRecordTextTest {
 
-    private fun entry(uploaded: Int, total: Int) = UploadManifestStore.Entry(
+    private fun entry(uploaded: Int, total: Int) = UploadRecord(
         manifestJson = "{}",
         name = "holiday.mp4",
         totalBytes = 6_291_456,
         wholeSha256 = "abc123",
         uploadedParts = uploaded,
         totalParts = total,
-        sealedPath = "/cache/holiday.tgce",
         channelId = 1234,
+        accessHash = 5678,
     )
 
     @Test
