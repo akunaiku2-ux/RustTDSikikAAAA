@@ -67,7 +67,15 @@ pub fn hash_file(path: &Path) -> CoreResult<(u64, String)> {
         hasher.update(&buffer[..read]);
         total += read as u64;
     }
-    Ok((total, crate::sha256_hex(&hasher.finalize())))
+    // `hasher.finalize()` yields the raw 32-byte digest. It must be rendered as hex
+    // directly: passing it through `sha256_hex` would hash the digest a second time and
+    // produce a header whose plaintext_sha256 describes nothing a reader can check.
+    let digest_bytes = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest_bytes {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok((total, hex))
 }
 
 /// Everything needed to seal, minus the bytes.
@@ -379,6 +387,11 @@ mod tests {
         let header = open_header(&blob).expect("header");
         assert_eq!(header.plaintext_size, 0);
         assert_eq!(header.plaintext_sha256, crate::sha256_hex(b""));
+        assert_eq!(
+            header.plaintext_sha256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "the digest of empty input, checked against the known value"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
