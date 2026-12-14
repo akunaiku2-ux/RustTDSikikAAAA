@@ -1872,3 +1872,36 @@ a 1.5 MB file and asked for 1.5 MB parts, expecting three parts. It compared the
 part size with itself. The test now builds a 192 KiB file in 64 KiB parts — three by
 arithmetic, not by hope. Kept here because "the test was wrong, the code was right"
 is worth as much as the reverse, and the red run is part of the record.
+
+## D-059 — Delete the record first, the messages second
+
+**Date:** 2026-12-14 · **Phase:** F10+ · **Evidence:** run `49215323435`
+
+A drive that can only grow fills its channel with files nobody can remove. Deleting
+one has two halves — the local record and the messages in the channel — and only one
+of them can fail.
+
+**The order chosen is the one that fails safely.**
+
+| Order | If the second step fails |
+|---|---|
+| Record, then messages | Messages remain in the channel with no index. A person can delete them by hand. The drive is consistent. |
+| Messages, then record | A row remains pointing at messages that no longer exist. The app promises a file it cannot fetch, and nothing inside the app can repair it. |
+
+An orphaned message is a nuisance. A row that lies is a defect. So the nuisance is
+chosen deliberately, and `DeleteFlow.Result` reports `removedFromList` and
+`partsDeleted` as **separate** facts rather than one boolean — the record going away
+is guaranteed, the messages are the part that can fail, and a screen that merged the
+two would report "deleted" for a delete that never happened.
+
+**Two taps rather than a dialog.** The parts cannot be recovered: the key is on this
+device and the channel copies are the only backup. A button that changes its own
+label cannot be dismissed by a misplaced tap, and needs no state that a
+recomposition can lose.
+
+**A correction in the same segment.** The library stored `channelId` but not
+`access_hash`, so every fetch used the currently selected channel. Upload to A,
+switch to B, fetch from A: "file missing", which a user cannot distinguish from real
+loss. Rows now carry the whole target, and a test pins that the same channel under
+two logins is two different targets — Telegram reissues the hash and the old one
+stops working.
