@@ -44,7 +44,7 @@ base64 = "0.23"
 # convenience API is a liability; `getrandom::fill` is the syscall underneath and
 # has been stable across all of it.
 getrandom = "0.4"
-chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.5"
 # hkdf 0.12 is built on `digest` 0.10, so it needs a `sha2` that speaks
