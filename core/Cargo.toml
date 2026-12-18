@@ -46,7 +46,7 @@ base64 = "0.23"
 getrandom = "0.4"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-argon2 = "0.5"
+argon2 = "0.6"
 # hkdf 0.12 is built on `digest` 0.10, so it needs a `sha2` that speaks
 # `digest` 0.10. main bumped sha2 to 0.11 (upstream PR #2) without bumping hkdf,
 # so HKDF never compiled there: "the trait bound sha2::Sha256: OutputSizeUser is
