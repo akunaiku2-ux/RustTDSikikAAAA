@@ -236,7 +236,7 @@ jobs:
           workspaces: core -> target
 
       - name: Install cargo-deny + cargo-audit (pinned)
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-deny@0.22.3,cargo-audit@0.22.2
 
@@ -317,7 +317,7 @@ jobs:
           key: ${{ hashFiles('core/Cargo.lock') }}-android
 
       - name: Install cargo-ndk (pinned)
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-ndk@4.1.2
 
